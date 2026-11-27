@@ -572,19 +572,16 @@ export const InwardStockModal = ({
     }
   };
 
-  // FINAL STEP 2 COMPLETION: Strictly import matched devices into `onu` table
-  const handleFinalizeConsignmentImport = async () => {
+  // STEP 2 IMPORT: Imports scanned devices into `onu` table (handles both partial saving and complete consignment)
+  const handleImportDevices = async ({ finishConsignment = false } = {}) => {
     if (!activeBatch) return;
 
-    const targetQty = activeBatch.quantity || 0;
-    const totalScanned = (activeBatch.scanned_count || 0) + queue.length;
-
-    // Strict matching check
-    if (totalScanned !== targetQty) {
-      playScannerSound('error');
-      return toast.error(
-        `Consignment count mismatch! Expected: ${targetQty}, Scanned: ${totalScanned}. Must match exactly before final completion.`
-      );
+    if (queue.length === 0) {
+      // Nothing in queue: return to consignment list
+      setActiveBatch(null);
+      setCreateStep(1);
+      setActiveTab('list');
+      return;
     }
 
     setIsImporting(true);
@@ -599,12 +596,33 @@ export const InwardStockModal = ({
 
       const res = await OneBssApi.bulkInwardOnus(payload);
       if (res.ok && res.data?.success) {
-        toast.success(
-          `🎉 Consignment #${activeBatch.batch_id} fully inwarded! ${res.data.inserted_count} devices added to stock.`
-        );
+        const insertedCount = res.data.inserted_count ?? queue.length;
+        const totalNow = (activeBatch.scanned_count || 0) + insertedCount;
+        const targetQty = activeBatch.quantity || 0;
+        const isCompleted = totalNow >= targetQty;
+
+        playScannerSound('success');
+        if (isCompleted || finishConsignment) {
+          toast.success(
+            `🎉 Consignment #${activeBatch.batch_id} fully inwarded! ${insertedCount} device(s) added to stock.`
+          );
+        } else {
+          toast.success(
+            `✓ Saved ${insertedCount} device(s) to Consignment #${activeBatch.batch_id} (${totalNow}/${targetQty} total). You can resume scanning anytime.`
+          );
+        }
+
+        if (res.data.errors && res.data.errors.length > 0) {
+          const errPreview = res.data.errors.slice(0, 3).map((e) => `${e.serial || e.mac || 'Device'}: ${e.error}`).join('; ');
+          toast.warn(`Note: ${res.data.errors.length} device(s) skipped: ${errPreview}`);
+        }
 
         // Reset flow and return to consignment list
         setQueue([]);
+        setHoldingSerial('');
+        setGunSerialInput('');
+        setGunMacInput('');
+        setPasteText('');
         setActiveBatch(null);
         setCreateStep(1);
         setActiveTab('list');
@@ -619,12 +637,24 @@ export const InwardStockModal = ({
         // Reload consignments list
         await loadData();
       } else {
+        playScannerSound('error');
         toast.error(res.data?.message || 'Failed to complete consignment import');
       }
     } catch (err) {
-      toast.error('Network error during final consignment import');
+      playScannerSound('error');
+      toast.error('Network error during consignment import');
     } finally {
       setIsImporting(false);
+    }
+  };
+
+  const handleFinishLater = () => {
+    if (queue.length > 0) {
+      handleImportDevices({ finishConsignment: false });
+    } else {
+      setActiveBatch(null);
+      setCreateStep(1);
+      setActiveTab('list');
     }
   };
 
@@ -784,12 +814,32 @@ export const InwardStockModal = ({
           </View>
         </View>
         {isFullPage ? (
-          <TouchableOpacity onPress={onClose} style={styles.backBtnFullPage}>
+          <TouchableOpacity
+            onPress={() => {
+              if (queue.length > 0) {
+                handleFinishLater();
+              } else {
+                onClose();
+              }
+            }}
+            style={styles.backBtnFullPage}
+          >
             <Feather name="arrow-left" size={14} color="#0284c7" />
-            <Text style={styles.backBtnFullPageText}>Back to Device Inventory</Text>
+            <Text style={styles.backBtnFullPageText}>
+              {queue.length > 0 ? `Save & Back to Inventory (${queue.length})` : 'Back to Device Inventory'}
+            </Text>
           </TouchableOpacity>
         ) : (
-          <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+          <TouchableOpacity
+            onPress={() => {
+              if (queue.length > 0) {
+                handleFinishLater();
+              } else {
+                onClose();
+              }
+            }}
+            style={styles.closeBtn}
+          >
             <Feather name="x" size={20} color="#64748b" />
           </TouchableOpacity>
         )}
@@ -814,8 +864,12 @@ export const InwardStockModal = ({
         <TouchableOpacity
           style={[styles.tabBtn, activeTab === 'list' && styles.tabBtnActive]}
           onPress={() => {
-            setActiveTab('list');
-            setCreateStep(1);
+            if (activeTab === 'create' && createStep === 2 && queue.length > 0) {
+              handleFinishLater();
+            } else {
+              setActiveTab('list');
+              setCreateStep(1);
+            }
           }}
         >
           <Feather name="clock" size={14} color={activeTab === 'list' ? '#0284c7' : '#64748b'} />
@@ -1244,6 +1298,8 @@ export const InwardStockModal = ({
                 <Text style={[styles.statusAlertText, isExactMatch ? { color: '#047857' } : { color: '#b45309' }]}>
                   {isExactMatch
                     ? `✓ Consignment count perfectly matched! All ${targetQuantity} devices scanned and ready to import.`
+                    : queue.length > 0
+                    ? `Scanned ${queue.length} device(s) in this session (${currentScannedTotal}/${targetQuantity} total). You can import now, save & finish later, or scan remaining.`
                     : `⚠️ ${remainingToScan} device(s) remaining to match consignment quantity (${currentScannedTotal}/${targetQuantity}).`}
                 </Text>
               </View>
@@ -1488,30 +1544,49 @@ export const InwardStockModal = ({
             {/* Bottom Actions Bar */}
             <View style={styles.finalActionsBar}>
               <TouchableOpacity
-                style={styles.abortBtn}
-                onPress={() => {
-                  setActiveTab('list');
-                  setCreateStep(1);
-                }}
+                style={[
+                  styles.abortBtn,
+                  queue.length > 0 && styles.abortBtnHasQueue,
+                  isImporting && styles.submitBtnDisabled,
+                ]}
+                onPress={handleFinishLater}
+                disabled={isImporting}
               >
-                <Text style={styles.abortBtnText}>Finish Later / Back to List</Text>
+                {isImporting ? (
+                  <ActivityIndicator size="small" color="#0284c7" style={{ marginRight: 6 }} />
+                ) : (
+                  <Feather
+                    name={queue.length > 0 ? 'save' : 'arrow-left'}
+                    size={14}
+                    color={queue.length > 0 ? '#0284c7' : '#64748b'}
+                    style={{ marginRight: 6 }}
+                  />
+                )}
+                <Text style={[styles.abortBtnText, queue.length > 0 && styles.abortBtnTextHasQueue]}>
+                  {isImporting && queue.length > 0
+                    ? 'Saving...'
+                    : queue.length > 0
+                    ? `Save & Finish Later (${queue.length} Scanned)`
+                    : 'Back to List'}
+                </Text>
               </TouchableOpacity>
 
-              {/* STRICT COMPLETION BUTTON: Enabled ONLY when exact match! */}
+              {/* ACTION BUTTON: Complete Consignment or Import Scanned Devices */}
               <TouchableOpacity
                 style={[
                   styles.finalizeBtn,
-                  !isExactMatch && styles.finalizeBtnDisabled,
+                  isExactMatch && styles.finalizeBtnMatched,
+                  queue.length === 0 && styles.finalizeBtnDisabled,
                   isImporting && styles.submitBtnDisabled,
                 ]}
-                onPress={handleFinalizeConsignmentImport}
-                disabled={!isExactMatch || isImporting}
+                onPress={() => handleImportDevices({ finishConsignment: isExactMatch })}
+                disabled={queue.length === 0 || isImporting}
               >
                 {isImporting ? (
                   <ActivityIndicator size="small" color="#ffffff" style={{ marginRight: 8 }} />
                 ) : (
                   <Feather
-                    name={isExactMatch ? 'check-circle' : 'lock'}
+                    name={isExactMatch ? 'check-circle' : queue.length > 0 ? 'download' : 'maximize-2'}
                     size={16}
                     color="#ffffff"
                     style={{ marginRight: 8 }}
@@ -1519,10 +1594,12 @@ export const InwardStockModal = ({
                 )}
                 <Text style={styles.finalizeBtnText}>
                   {isImporting
-                    ? 'Importing Devices...'
+                    ? 'Importing Devices to Stock...'
                     : isExactMatch
                     ? `✓ Complete & Import Consignment (${queue.length}/${targetQuantity} Units)`
-                    : `Scan ${remainingToScan} more device(s) to match consignment`}
+                    : queue.length > 0
+                    ? `Import ${queue.length} Scanned Device(s) to Stock (${currentScannedTotal}/${targetQuantity})`
+                    : `Scan devices to begin import (0/${targetQuantity})`}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -2369,13 +2446,26 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   abortBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
     paddingVertical: 12,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    backgroundColor: '#f8fafc',
+  },
+  abortBtnHasQueue: {
+    borderColor: '#93c5fd',
+    backgroundColor: '#eff6ff',
   },
   abortBtnText: {
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '700',
     color: '#64748b',
+  },
+  abortBtnTextHasQueue: {
+    color: '#0284c7',
   },
   finalizeBtn: {
     flex: 1,
@@ -2383,9 +2473,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#047857', // Emerald for matched & ready
+    backgroundColor: '#0284c7', // Blue for active device import
     height: 48,
     borderRadius: 8,
+  },
+  finalizeBtnMatched: {
+    backgroundColor: '#047857', // Emerald for fully matched & completed consignment
   },
   finalizeBtnDisabled: {
     backgroundColor: '#94a3b8',
