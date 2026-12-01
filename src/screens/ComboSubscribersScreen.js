@@ -1,0 +1,265 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { View, Text, StyleSheet, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, useWindowDimensions } from 'react-native';
+import { Feather } from '@expo/vector-icons';
+import { SubscriberCard, CardGrid, LayoutSwitch, useListLayout } from '../components/SubscriberCard';
+import { COLORS } from '../constants/theme';
+import { ListPager } from '../components/ListPager';
+import { OneBssApi } from '../services/oneBssApi';
+import { formatApiDate } from '../components/CustomerAccountsOverview';
+import { TagPills } from '../components/internet/shared';
+
+// Combo subscribers (combo_users.php): every internet account renewed with a combo - its latest
+// combo (Plan / Sub plan), the STB / OTT with it, and whether it is still running.
+// Clicking a customer opens them on the Internet page.
+
+const COMBO = '#ea580c';
+const CHIPS = [
+  { id: 'all', label: 'All' },
+  { id: 'active', label: 'Running' },
+  { id: 'expired', label: 'Expired' },
+];
+const TYPES = [
+  { id: '', label: 'All combos' },
+  { id: 'iptv', label: 'Internet + IPTV' },
+  { id: 'ott', label: 'Internet + OTT' },
+  { id: 'iptv_ott', label: 'Internet + IPTV + OTT' },
+];
+const typeTags = (t) => (t === 'ott' ? ['internet', 'ott'] : t === 'iptv_ott' ? ['internet', 'iptv', 'ott'] : ['internet', 'iptv']);
+const money = (v) => `₹${Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const daysLeft = (d) => {
+  if (!d) return null;
+  const n = Math.ceil((new Date(String(d).replace(' ', 'T')).getTime() - Date.now()) / 86400000);
+  return Number.isNaN(n) ? null : n;
+};
+
+export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
+  const { width } = useWindowDimensions();
+  const isMobile = width < 768;
+  const isOperator = String(user?.role || '').toLowerCase() === 'operator';
+  const [layoutMode, setLayoutMode] = useListLayout(user);
+  const [search, setSearch] = useState('');
+  const [debounced, setDebounced] = useState('');
+  const [status, setStatus] = useState('all');
+  const [type, setType] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(100);
+  const [rows, setRows] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState({});
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const seq = useRef(0);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(search.trim()), 350);
+    return () => clearTimeout(t);
+  }, [search]);
+  useEffect(() => setPage(1), [debounced, status, type, pageSize]);
+
+  useEffect(() => {
+    const my = ++seq.current;
+    setLoading(true);
+    OneBssApi.getComboUsers({ page, limit: pageSize, status, search: debounced, combo_type: type }).then((res) => {
+      if (my !== seq.current) return;
+      setLoading(false);
+      if (!res.ok || !res.data?.success) {
+        setError(res.data?.message || 'Could not load the combo subscribers.');
+        setRows([]);
+        return;
+      }
+      setError('');
+      setRows(Array.isArray(res.data.data) ? res.data.data : []);
+      setTotal(Number(res.data.total || 0));
+      setCounts(res.data.counts || {});
+    });
+  }, [page, pageSize, debounced, status, type, refreshSignal]);
+
+  // the customer on the Internet page (their internet account opens)
+  const open = (r) => {
+    if (!r.cust_id || typeof window === 'undefined') return;
+    window.location.hash = `customers?sub_id=${encodeURIComponent(r.cust_id)}&open=int_${encodeURIComponent(r.internet_id)}`;
+  };
+
+  const statusPill = (r) => {
+    const left = daysLeft(r.internet_expiry);
+    return r.is_active
+      ? { label: 'Running', bg: '#dcfce7', fg: '#15803d', tag: left !== null ? `${left} day${left === 1 ? '' : 's'} left` : null }
+      : { label: 'Expired', bg: '#fee2e2', fg: '#b91c1c', tag: null };
+  };
+  const partsOf = (r) => [r.stb_box ? `STB ${r.stb_box}` : null, r.ott_subscriber ? `OTT ${r.ott_subscriber}` : null].filter(Boolean).join(' · ');
+
+  const empty = (
+    <View style={{ padding: 30, alignItems: 'center' }}>
+      {loading ? <ActivityIndicator size="small" color={COMBO} />
+        : error ? <Text style={[styles.empty, { color: '#b91c1c' }]}>{error}</Text>
+          : <Text style={styles.empty}>No combo subscribers match.</Text>}
+    </View>
+  );
+
+  const table = (
+    <View style={{ flex: 1 }}>
+      <View style={[styles.tr, styles.thRow]}>
+        <Text style={[styles.th, { flex: 1.3, minWidth: 120 }]}>Username</Text>
+        <Text style={[styles.th, { flex: 0.9, minWidth: 100 }]}>Status</Text>
+        <Text style={[styles.th, { flex: 1.5, minWidth: 150 }]}>Customer</Text>
+        {!isOperator ? <Text style={[styles.th, { flex: 1.5, minWidth: 140 }]}>Operator</Text> : null}
+        <Text style={[styles.th, { flex: 2.2, minWidth: 220 }]}>Combo plan</Text>
+        <Text style={[styles.th, { flex: 1.5, minWidth: 150 }]}>STB / OTT</Text>
+        <Text style={[styles.th, { flex: 1, minWidth: 100, textAlign: 'right' }]}>Paid</Text>
+        <Text style={[styles.th, { flex: 1.4, minWidth: 140 }]}>Valid till</Text>
+      </View>
+      {rows.length === 0 ? empty : rows.map((r) => {
+        const st = statusPill(r);
+        return (
+          <View key={r.internet_id} style={styles.tr}>
+            <View style={{ flex: 1.3, minWidth: 120 }}>
+              <TouchableOpacity onPress={() => open(r)} disabled={!r.cust_id}>
+                <Text style={[styles.link, !r.cust_id && { color: COLORS.textMain, textDecorationLine: 'none' }]} numberOfLines={1}>{r.username}</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={{ flex: 0.9, minWidth: 100 }}>
+              <View style={[styles.pill, { backgroundColor: st.bg }]}><Text style={[styles.pillText, { color: st.fg }]}>{st.label.toUpperCase()}</Text></View>
+            </View>
+            <View style={{ flex: 1.5, minWidth: 150 }}>
+              <Text style={styles.td} numberOfLines={1}>{r.name || '—'}</Text>
+              {r.mobile ? <Text style={styles.sub}>{r.mobile}</Text> : null}
+            </View>
+            {!isOperator ? (
+              <View style={{ flex: 1.5, minWidth: 140 }}>
+                <Text style={styles.td} numberOfLines={1}>{r.operator || '—'}</Text>
+                {r.operator_login ? <Text style={styles.sub} numberOfLines={1}>{r.operator_login}</Text> : null}
+              </View>
+            ) : null}
+            <View style={{ flex: 2.2, minWidth: 220 }}>
+              <Text style={[styles.td, { fontWeight: '700' }]} numberOfLines={1}>{r.plan_name || r.combo_name}</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3, flexWrap: 'wrap' }}>
+                {r.sub_name ? <Text style={styles.sub}>{r.sub_name}</Text> : null}
+                <TagPills tags={typeTags(r.combo_type)} />
+              </View>
+            </View>
+            <Text style={[styles.td, { flex: 1.5, minWidth: 150 }]} numberOfLines={2}>{partsOf(r) || '—'}</Text>
+            <Text style={[styles.td, { flex: 1, minWidth: 100, textAlign: 'right', fontWeight: '700' }]}>{money(r.amount)}</Text>
+            <View style={{ flex: 1.4, minWidth: 140 }}>
+              <Text style={styles.td}>{r.internet_expiry ? formatApiDate(r.internet_expiry) : '—'}</Text>
+              {st.tag ? <Text style={styles.sub}>{st.tag}</Text> : null}
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
+
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: COLORS.bgPrimary }} contentContainerStyle={{ padding: isMobile ? 12 : 24 }}>
+      <View style={styles.card}>
+        <View style={styles.searchBox}>
+          <Feather name="search" size={15} color="#94a3b8" />
+          <TextInput
+            style={styles.searchInput}
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search username, name, mobile, STB, OTT ID, combo…"
+            placeholderTextColor="#94a3b8"
+          />
+          {search ? <TouchableOpacity onPress={() => setSearch('')}><Feather name="x" size={15} color="#94a3b8" /></TouchableOpacity> : null}
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 10, flexWrap: 'wrap' }}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 1, flexShrink: 1 }}>
+            {CHIPS.map((c) => (
+              <TouchableOpacity key={c.id} style={[styles.chip, status === c.id && styles.chipOn]} onPress={() => setStatus(c.id)}>
+                <Text style={[styles.chipText, status === c.id && { color: '#ffffff' }]}>
+                  {c.label} ({c.id === 'all' ? counts.total ?? 0 : counts[c.id] ?? 0})
+                </Text>
+              </TouchableOpacity>
+            ))}
+            <View style={{ width: 1, backgroundColor: '#e2e8f0', marginHorizontal: 6 }} />
+            {TYPES.map((t) => (
+              <TouchableOpacity key={t.id || 'all'} style={[styles.chip, type === t.id && styles.typeOn]} onPress={() => setType(t.id)}>
+                <Text style={[styles.chipText, type === t.id && { color: '#9a3412' }]}>{t.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+          <LayoutSwitch value={layoutMode} onChange={setLayoutMode} compact={isMobile} />
+        </View>
+      </View>
+
+      <View style={[styles.card, layoutMode === 'cards' ? { padding: 0, backgroundColor: 'transparent', borderWidth: 0, marginTop: 14 } : { padding: 0, marginTop: 14 }]}>
+        <View style={[layoutMode === 'cards' && { borderRadius: 12, borderWidth: 1, borderColor: '#e2e8f0', overflow: 'hidden', marginBottom: 12, backgroundColor: '#ffffff' }]}>
+          <ListPager
+            isMobile={isMobile}
+            loading={loading}
+            total={total}
+            shown={rows.length}
+            page={page}
+            pages={Math.max(1, Math.ceil(total / pageSize))}
+            pageSize={pageSize}
+            onPage={setPage}
+            onPageSize={setPageSize}
+            noun={total === 1 ? 'combo subscriber' : 'combo subscribers'}
+          />
+        </View>
+        {layoutMode === 'cards' ? (
+          rows.length === 0 ? empty : (
+            <CardGrid>
+              {rows.map((r) => {
+                const st = statusPill(r);
+                const left = daysLeft(r.internet_expiry);
+                const tag = left === null ? null
+                  : left < 0 ? { text: `Expired ${-left} day${left === -1 ? '' : 's'} ago`, tone: 'bad' }
+                    : left === 0 ? { text: 'Expires today', tone: 'warn' }
+                      : { text: `${left} day${left === 1 ? '' : 's'} left`, tone: left <= 3 ? 'warn' : 'ok' };
+                const mobileNum = String(r.mobile || '').replace(/[^\d+]/g, '');
+                return (
+                  <SubscriberCard
+                    key={r.internet_id}
+                    title={r.username}
+                    titleColor={COMBO}
+                    subtitle={r.name}
+                    accent={COMBO}
+                    status={{ label: st.label, bg: st.bg, fg: st.fg }}
+                    onOpen={r.cust_id ? () => open(r) : undefined}
+                    openLabel="View"
+                    cells={[
+                      { label: 'Combo', value: r.plan_name || r.combo_name, sub: [r.sub_name, money(r.amount)].filter(Boolean).join(' · ') },
+                      { label: 'Valid till', value: r.internet_expiry ? formatApiDate(r.internet_expiry) : '—', tag },
+                      { label: 'With', value: partsOf(r) || '—' },
+                      !isOperator ? { label: 'Operator', value: r.operator, sub: r.operator_login || null } : { label: 'Mobile', value: r.mobile, valueColor: '#1d4ed8' },
+                    ]}
+                    actions={[
+                      mobileNum ? { icon: 'phone', label: 'Call', color: '#2563eb', onPress: () => { if (typeof window !== 'undefined') window.location.href = `tel:${mobileNum}`; } } : null,
+                    ]}
+                  />
+                );
+              })}
+            </CardGrid>
+          )
+        ) : (
+          <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={{ minWidth: isMobile ? (isOperator ? 980 : 1120) : '100%', flexGrow: 1 }}>
+            {table}
+          </ScrollView>
+        )}
+      </View>
+    </ScrollView>
+  );
+};
+
+const styles = StyleSheet.create({
+  card: { backgroundColor: '#ffffff', borderRadius: 12, borderWidth: 1, borderColor: '#e2e8f0', padding: 14 },
+  searchBox: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 40, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#f8fafc' },
+  searchInput: { flex: 1, minWidth: 0, fontSize: 13, color: COLORS.textMain, outlineStyle: 'none' },
+  chip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, backgroundColor: '#f1f5f9', marginRight: 6 },
+  chipOn: { backgroundColor: COMBO },
+  typeOn: { backgroundColor: '#ffedd5', borderWidth: 1, borderColor: '#fdba74' },
+  chipText: { fontSize: 12, fontWeight: '700', color: '#334155' },
+  tr: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
+  thRow: { backgroundColor: '#f8fafc', paddingVertical: 10 },
+  th: { fontSize: 11, fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: 0.4 },
+  td: { fontSize: 13, color: COLORS.textMain },
+  sub: { fontSize: 11, color: '#64748b', marginTop: 2 },
+  link: { fontSize: 13, fontWeight: '700', color: COMBO, textDecorationLine: 'underline' },
+  pill: { alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12 },
+  pillText: { fontSize: 10, fontWeight: '700' },
+  empty: { padding: 20, fontSize: 13, color: '#64748b', textAlign: 'center' },
+});
+
+export default ComboSubscribersScreen;

@@ -119,7 +119,7 @@ export const CustomerDevicesModal = ({ visible, onClose, customer, inline = fals
               <View style={styles.headerIcon}><Feather name="hard-drive" size={18} color="#0284c7" /></View>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.title}>ONU details</Text>
-                <Text style={styles.sub} numberOfLines={1}>{title}{data?.mac ? ` · MAC ${data.mac}` : ''}</Text>
+                <Text style={styles.sub} numberOfLines={1}>{title}</Text>
               </View>
             </View>
             {inline ? null : <TouchableOpacity onPress={onClose} style={styles.closeBtn}><Feather name="x" size={20} color="#64748b" /></TouchableOpacity>}
@@ -132,10 +132,7 @@ export const CustomerDevicesModal = ({ visible, onClose, customer, inline = fals
               <View style={styles.notMapped}>
                 <View style={styles.notMappedIcon}><Feather name="link-2" size={22} color="#b45309" /></View>
                 <Text style={styles.notMappedTitle}>ONU not mapped</Text>
-                <Text style={styles.notMappedText}>{notMapped}</Text>
-                <Text style={styles.notMappedHint}>
-                  Once the customer's router is online and its MAC is bound in RADIUS, the ONU appears here. Use “Read live from OLT” to check again.
-                </Text>
+                <Text style={styles.notMappedHint}>Please contact your admin if OLT is not integrated.</Text>
               </View>
             ) : error ? (
               <View style={styles.notice}><Feather name="info" size={14} color="#b45309" /><Text style={styles.noticeText}>{error}</Text></View>

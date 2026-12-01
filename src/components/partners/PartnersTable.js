@@ -63,7 +63,8 @@ const TREE_TONES = ['#6366f1', '#14b8a6', '#f59e0b', '#ec4899'];
 // shared out by grow.
 const COLS = {
   partner:  { flexBasis: 200, flexGrow: 2.2 },
-  contact:  { flexBasis: 125, flexGrow: 1 },
+  username: { flexBasis: 140, flexGrow: 1 },
+  contact:  { flexBasis: 115, flexGrow: 0.8 },
   level:    { flexBasis: 135, flexGrow: 1 },
   wallet:   { flexBasis: 110, flexGrow: 0.8 },
   internet: { flexBasis: 135, flexGrow: 1 },
@@ -143,6 +144,14 @@ export const PartnersTable = ({ list, loading, isMobile, emptyText, onOpen, onWa
   }
 
   const StatusTag = ({ p }) => {
+    if (p.review_status === 'pending') {
+      return (
+        <View style={[styles.status, { backgroundColor: 'rgba(245,158,11,0.14)' }]}>
+          <View style={[styles.dot, { backgroundColor: '#f59e0b' }]} />
+          <Text style={[styles.statusText, { color: '#b45309' }]}>IN REVIEW</Text>
+        </View>
+      );
+    }
     const on = p.status === 'enabled';
     const tag = (
       <View style={[styles.status, on ? styles.statusOn : styles.statusOff]}>
@@ -176,8 +185,8 @@ export const PartnersTable = ({ list, loading, isMobile, emptyText, onOpen, onWa
             <TouchableOpacity style={[styles.mHead, { flex: 1 }]} onPress={() => onOpen(p, ancestors)}>
               <View style={styles.idBadge}><Text style={styles.idText}>#{p.partner_id}</Text></View>
               <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.name} numberOfLines={1}>{p.partner_name}</Text>
-                <Text style={styles.sub} numberOfLines={1}>{[p.company_name, p.partner_mobile].filter(Boolean).join(' · ')}</Text>
+                <Text style={styles.name} numberOfLines={1}>{p.company_name || p.partner_name}</Text>
+                <Text style={styles.sub} numberOfLines={1}>{[p.company_name ? p.partner_name : null, p.account_username || p.partner_username, p.partner_mobile].filter(Boolean).join(' · ')}</Text>
               </View>
               <LevelBadge partner={p} small />
             </TouchableOpacity>
@@ -230,7 +239,8 @@ export const PartnersTable = ({ list, loading, isMobile, emptyText, onOpen, onWa
       <View style={{ width: '100%' }}>
         <View style={styles.thRow}>
           <View style={[col('partner'), fetchChildren && { paddingLeft: 30 }]}><Text style={styles.th}>Partner</Text></View>
-          <View style={col('contact')}><Text style={styles.th}>Contact</Text></View>
+          <View style={col('username')}><Text style={styles.th}>Username</Text></View>
+          <View style={col('contact')}><Text style={styles.th}>Mobile</Text></View>
           <View style={col('level')}><Text style={styles.th}>Level</Text></View>
           <View style={col('wallet')}><Text style={styles.th}>Wallet</Text></View>
           <View style={col('internet')}><Text style={styles.th}>Internet</Text></View>
@@ -257,15 +267,17 @@ export const PartnersTable = ({ list, loading, isMobile, emptyText, onOpen, onWa
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                   <View style={styles.idBadge}><Text style={styles.idText}>#{p.partner_id}</Text></View>
                   <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.name} numberOfLines={1}>{p.partner_name}</Text>
-                    <Text style={styles.sub} numberOfLines={1}>{p.company_name || ''}</Text>
+                    <Text style={styles.name} numberOfLines={1}>{p.company_name || p.partner_name}</Text>
+                    <Text style={styles.sub} numberOfLines={1}>{p.company_name ? p.partner_name : ''}</Text>
                   </View>
                 </View>
               </TouchableOpacity>
               </View>
+              <View style={col('username')}>
+                <Text style={[styles.cell, { fontWeight: '600' }]} numberOfLines={1} selectable>{p.account_username || p.partner_username || '—'}</Text>
+              </View>
               <View style={col('contact')}>
                 <Text style={styles.cell} numberOfLines={1}>{p.partner_mobile || '—'}</Text>
-                {p.account_username ? <Text style={styles.sub} numberOfLines={1}>{p.account_username}</Text> : null}
               </View>
               <View style={col('level')}>
                 <LevelBadge partner={p} />

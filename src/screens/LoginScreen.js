@@ -12,7 +12,7 @@ import {
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { OneBssApi, setApiConfig } from '../services/oneBssApi';
-import { toast } from 'react-toastify';
+import { toast } from '../components/toast/toast';
 
 export const LoginScreen = ({ onLoginSuccess }) => {
   const { width } = useWindowDimensions();
@@ -90,9 +90,13 @@ export const LoginScreen = ({ onLoginSuccess }) => {
         username: u,
         role: role,
         partner_name: partnerName,
+        company_name: decoded?.company_name || '',
         partner_id: partnerId,
         token: token,
+        is_top: !!decoded?.is_top, // a Super Distributor
         ...(staff ? { staff } : {}),
+        // a new operator waits for the super admin / Super Distributor review
+        ...(data.review_status === 'pending' && !staff ? { review: 'pending' } : {}),
       });
     } catch (e) {
       toast.error('Invalid username or password. Authentication failed.');

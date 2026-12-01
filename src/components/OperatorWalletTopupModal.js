@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, Modal, StyleSheet, TouchableOpacity, TextInput, ScrollView, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { Feather, Ionicons } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from './toast/toast';
 import { OneBssApi } from '../services/oneBssApi';
 import { redirectToPayU, rememberPendingPayU, forgetPendingPayU, waitForPayUResult, payuErrorText } from '../services/payuService';
 import { parseApiDate, formatApiDate } from './CustomerAccountsOverview';

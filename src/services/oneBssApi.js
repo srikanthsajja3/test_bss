@@ -48,8 +48,21 @@ const safeStorage = (kind) => {
 
 export const getApiConfig = () => ({ baseUrl: BASE_URL, authToken: AUTH_TOKEN });
 
+let sessionEnded = false; // see notifyUnauthorized
 export const setApiConfig = (url, token) => {
   if (url) BASE_URL = url;
+  // never step back to an OLDER token of the same login (screens re-apply user.token; the
+  // session keeper may already have renewed it)
+  if (token && AUTH_TOKEN && token !== AUTH_TOKEN) {
+    try {
+      const a = decodeJwt(token);
+      const b = decodeJwt(AUTH_TOKEN);
+      const same = a && b && String(a.partner_id) === String(b.partner_id) && String(a.staff_id || '') === String(b.staff_id || '')
+        && !!a.is_impersonation === !!b.is_impersonation;
+      if (same && Number(a.iat || 0) < Number(b.iat || 0) && !isJwtExpired(AUTH_TOKEN)) return;
+    } catch (e) {}
+  }
+  if (token && !isJwtExpired(token)) sessionEnded = false; // logged in (again)
   if (token !== undefined) {
     AUTH_TOKEN = token || '';
     const ls = safeStorage('localStorage');
@@ -62,6 +75,105 @@ export const setApiConfig = (url, token) => {
   }
 };
 
+// ---------------------------------------------------------------------------
+// Sliding session: a login ends after 6 hours WITHOUT activity, never while it is being used.
+// While the user clicks / types / scrolls, the token is swapped for a fresh one every 10 minutes
+// (refresh_token.php). Background API calls do not count as activity. Other open tabs pick the
+// new token up through localStorage.
+// ---------------------------------------------------------------------------
+const IDLE_LOGOUT_MS = 6 * 60 * 60 * 1000;
+const REFRESH_EVERY_MS = 10 * 60 * 1000;
+const LAST_ACTIVITY_KEY = 'onebss_last_activity';
+let sessionKeeperStop = null;
+let refreshingToken = false;
+
+const markActivity = () => {
+  try { localStorage.setItem(LAST_ACTIVITY_KEY, String(Date.now())); } catch (e) {}
+};
+const lastActivityAt = () => {
+  try { return Number(localStorage.getItem(LAST_ACTIVITY_KEY)) || 0; } catch (e) { return 0; }
+};
+
+/** Uses a renewed token everywhere: requests, saved login, and the app (event 'onebss:token'). */
+export const adoptToken = (token) => {
+  if (!token) return;
+  setApiConfig(undefined, token);
+  try {
+    const raw = localStorage.getItem(USER_KEY);
+    if (raw) {
+      const u = JSON.parse(raw);
+      if (u && typeof u === 'object') localStorage.setItem(USER_KEY, JSON.stringify({ ...u, token }));
+    }
+  } catch (e) {}
+  try { window.dispatchEvent(new CustomEvent('onebss:token', { detail: { token } })); } catch (e) {}
+};
+
+/** Swaps the current (still valid) token for a fresh one. */
+export const refreshSessionToken = async () => {
+  if (refreshingToken) return false;
+  const cur = (() => { try { return AUTH_TOKEN || localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return AUTH_TOKEN; } })();
+  if (!cur || isJwtExpired(cur)) return false;
+  refreshingToken = true;
+  try {
+    const res = await request('/refresh_token.php', { method: 'GET' });
+    if (res.ok && res.data?.token) {
+      adoptToken(res.data.token);
+      return true;
+    }
+    return false;
+  } finally {
+    refreshingToken = false;
+  }
+};
+
+/** Starts watching activity (once). Returns a stop function. */
+export const startSessionKeeper = () => {
+  if (typeof window === 'undefined') return () => {};
+  if (sessionKeeperStop) return sessionKeeperStop;
+  markActivity();
+  let lastMark = Date.now();
+  const tokenInfo = () => decodeJwt((() => { try { return AUTH_TOKEN || localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return AUTH_TOKEN; } })());
+  const onActivity = () => {
+    const now = Date.now();
+    if (now - lastMark < 30000) return; // at most every 30 s
+    lastMark = now;
+    markActivity();
+    // back after a while (laptop woke up): renew at once if the token is close to its end
+    const d = tokenInfo();
+    if (d?.exp && d.exp * 1000 - now < 15 * 60 * 1000) refreshSessionToken();
+  };
+  const tick = () => {
+    const d = tokenInfo();
+    if (!d) return;
+    const now = Date.now();
+    const last = lastActivityAt() || now;
+    if (now - last >= IDLE_LOGOUT_MS) {
+      notifyUnauthorized('You were logged out after 6 hours without activity.');
+      return;
+    }
+    // active since this token was made, and it is 10+ minutes old: swap it for a fresh one
+    if (d.iat && last > d.iat * 1000 && now - d.iat * 1000 >= REFRESH_EVERY_MS) refreshSessionToken();
+  };
+  const onStorage = (e) => {
+    // another tab renewed the token: use it here too
+    if (e.key === TOKEN_KEY && e.newValue && e.newValue !== AUTH_TOKEN) {
+      AUTH_TOKEN = e.newValue;
+      try { window.dispatchEvent(new CustomEvent('onebss:token', { detail: { token: e.newValue } })); } catch (err) {}
+    }
+  };
+  const evs = ['mousedown', 'keydown', 'touchstart', 'wheel', 'scroll', 'mousemove'];
+  evs.forEach((ev) => window.addEventListener(ev, onActivity, { passive: true, capture: true }));
+  window.addEventListener('storage', onStorage);
+  const iv = setInterval(tick, 60000);
+  sessionKeeperStop = () => {
+    evs.forEach((ev) => window.removeEventListener(ev, onActivity, { capture: true }));
+    window.removeEventListener('storage', onStorage);
+    clearInterval(iv);
+    sessionKeeperStop = null;
+  };
+  return sessionKeeperStop;
+};
+
 export const clearStoredSession = () => {
   AUTH_TOKEN = '';
   const ls = safeStorage('localStorage');
@@ -71,6 +183,7 @@ export const clearStoredSession = () => {
       ls.removeItem(TOKEN_KEY);
       ls.removeItem(USER_KEY);
       ls.removeItem(ORIGINAL_SESSION_KEY);
+      ls.removeItem('onebss_last_activity');
       LEGACY_KEYS.forEach((k) => ls.removeItem(k));
     }
     if (ss) ss.removeItem(ORIGINAL_SESSION_KEY);
@@ -215,7 +328,12 @@ export const onUnauthorized = (callback) => {
   };
 };
 
+// A login ends ONCE: the first expired / refused request reports it, the requests still in flight
+// after that stay quiet (no pile of "Session expired" toasts). A new login resets it.
 export const notifyUnauthorized = (reason = 'Session expired. Please log in again.') => {
+  if (sessionEnded) return;
+  sessionEnded = true;
+  try { window.dispatchEvent(new Event('onebss:session-ended')); } catch (e) {}
   clearStoredSession();
   unauthorizedListeners.forEach((cb) => {
     try {
@@ -274,6 +392,9 @@ const requireArg = (value, name) => (value === undefined || value === null || va
 
 const toNum = (v) => (v !== '' && v !== null && v !== undefined && !Number.isNaN(Number(v)) ? Number(v) : v);
 
+// POSTs that only read, check or sync - they don't change what the screens show
+const DATA_EVENT_SKIP = /(login|logout|refresh_token|_sync|sync_|check|lookup|status\.php|quote|preview|options|notifications|activity|search|verify|otp|digilocker|scoreme|quickekyc|kyc_provider|combo_signup|online_session|read_live|ping)/i;
+
 const request = async (endpoint, options = {}) => {
   const url = `${BASE_URL.replace(/\/$/, '')}/${endpoint.replace(/^\//, '')}`;
   const isLoginEndpoint = /(^|\/)login\.php/.test(endpoint);
@@ -295,7 +416,8 @@ const request = async (endpoint, options = {}) => {
 
   const startTime = Date.now();
   try {
-    const res = await fetch(url, { ...options, headers });
+    // never served from a browser / proxy cache: always the server's current data
+    const res = await fetch(url, { ...options, headers, cache: 'no-store' });
     const duration = Date.now() - startTime;
     const text = await res.text();
     let data;
@@ -321,6 +443,11 @@ const request = async (endpoint, options = {}) => {
     }
 
     const ok = res.ok && data.success !== false && data.status !== 'error';
+    // a change went through (recharge, edit, add, delete): screens showing that data reload
+    const method = String(options.method || 'GET').toUpperCase();
+    if (ok && method !== 'GET' && !DATA_EVENT_SKIP.test(endpoint)) {
+      try { window.dispatchEvent(new CustomEvent('onebss:data-changed', { detail: { endpoint, method } })); } catch (e) {}
+    }
     if (!ok) {
       // make `data.success !== false` checks in screens reliable too
       data.success = false;
@@ -395,6 +522,31 @@ export const OneBssApi = {
 
   // the logged-in staff member's current permissions ({ staff: null } for a partner login)
   staffMe: async () => get('/staff_me.php'),
+
+  // ------------------------------------------------------------------
+  // Hierarchy onboarding: create operators (RADIUS partner + branch), review, level margins,
+  // notifications, own password
+  // ------------------------------------------------------------------
+  operatorCreateContext: async () => get('/operator_create.php?op=context'),
+  operatorRadiusRoles: async (parentId) => get(`/operator_create.php?op=roles&parent_id=${q(parentId)}`),
+  createOperator: async (body) => post('/operator_create.php', body),
+  myReviewStatus: async () => get('/partner_review.php?op=me'),
+  pendingReviews: async () => get('/partner_review.php'),
+  approvePartner: async (partnerId, internetToken) => post('/partner_review.php', { partner_id: partnerId, internet_token: internetToken }),
+  // the channels of one IPTV pack (iptv_plan_channels.php)
+  getIptvChannels: async (subPlanId) => get(`/iptv_plan_channels.php?sub_plan_id=${q(subPlanId)}`),
+  // Transactions page: view = all | wallet | recharge (transactions.php)
+  getTransactions: async (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => { if (v !== '' && v !== null && v !== undefined) qs.set(k, String(v)); });
+    return get(`/transactions.php?${qs.toString()}`);
+  },
+  getCustomerTransactions: async (internetId, page = 1, limit = 25) => get(`/customer_transactions.php?internet_id=${q(internetId)}&page=${q(page)}&limit=${q(limit)}`),
+  getLevelMargins: async (service, topId, adminId) => get(`/plan_level_margins.php?service=${q(service)}${topId ? `&top_id=${q(topId)}` : ''}${adminId ? `&admin_id=${q(adminId)}` : ''}`),
+  saveLevelMargins: async (body) => post('/plan_level_margins.php', body),
+  getNotifications: async () => get('/notifications.php'),
+  markNotificationRead: async (id) => post('/notifications.php', id ? { action: 'read', id } : { action: 'read_all' }),
+  changeMyPassword: async (current, next) => post('/change_password.php', { current_password: current, new_password: next }),
   // { catalog: [modules], roles: [...], partner_role, my_permissions }
   getStaffRoles: async () => get('/staff_roles.php'),
   // role = { role_id?, role_name, description, permissions }
@@ -566,6 +718,13 @@ export const OneBssApi = {
   createComboPlan: async (payload) => post('/combo_plans.php', payload),
   updateComboPlan: async (payload) => put('/combo_plans.php', payload),
   deleteComboPlan: async (comboId) => del(`/combo_plans.php?combo_id=${q(comboId)}`),
+  // a combo Plan (combo_plan_groups): rename / switch all its Sub plans on-off; delete when empty
+  updateComboPlanGroup: async (payload) => put('/combo_plans.php', payload),
+  // Settings > Login domains (super admin): who may log in on which website
+  getLoginDomains: async () => get('/login_domains.php'),
+  saveLoginDomain: async (rule) => post('/login_domains.php', rule),
+  deleteLoginDomain: async (id) => del(`/login_domains.php?id=${q(id)}`),
+  deleteComboPlanGroup: async (groupId) => del(`/combo_plans.php?plan_group_id=${q(groupId)}`),
 
   // ------------------------------------------------------------------
   // KYC (Aadhaar)
@@ -691,14 +850,39 @@ export const OneBssApi = {
     get(`/ott_add_customer.php?cust_id=${q(custId)}${partnerId ? `&partner_id=${q(partnerId)}` : ''}`),
   // { cust_id, partner_id?, first_name, last_name, email, dob, state, gender }
   addOttCustomer: async (body) => post('/ott_add_customer.php', body),
+  // Add Customer with a combo: may this mobile get new IPTV / OTT accounts? (+ IPTV branches, STB check)
+  comboSignupCheck: async (operatorId, mobile, needIptv, needOtt) =>
+    post('/combo_signup_check.php', { operator_id: toNum(operatorId), mobile: tenDigits(mobile), need_iptv: !!needIptv, need_ott: !!needOtt }),
+  comboSignupStb: async (operatorId, stb) =>
+    post('/combo_signup_check.php', { operator_id: toNum(operatorId), stb: String(stb || '').toUpperCase(), check_stb: true }),
   syncOttCustomer: async (mobile) => {
     const m = tenDigits(mobile);
     if (m.length !== 10) return clientError('A 10-digit mobile number is required.');
     return post('/ott_customer_sync.php', { mobile: m });
   },
   getOttRechargePlans: async (ottId) => get(`/ott_recharge_plans.php?ott_id=${q(ottId)}`),
-  rechargeOtt: async (ottId, subPlanId, clientRef) =>
-    post('/ott_recharge.php', { ott_id: toNum(ottId), sub_plan_id: toNum(subPlanId), ...(clientRef ? { client_ref: clientRef } : {}) }),
+  rechargeOtt: async (ottId, subPlanId, clientRef, internetId = null) =>
+    post('/ott_recharge.php', { ott_id: toNum(ottId), sub_plan_id: toNum(subPlanId), ...(clientRef ? { client_ref: clientRef } : {}), ...(internetId ? { internet_id: toNum(internetId) } : {}) }),
+  // Recharge from an internet account (recharge_menu.php): what it offers, accounts, renewal
+  getRechargeMenu: async (internetId) => get(`/recharge_menu.php?internet_id=${q(internetId)}`),
+  // an IPTV account for a customer with no STB yet (iptv_pending_account.php)
+  // setup: a branch code (string) or { branch_code, has_box, stb }; nothing = ask what is needed
+  createPendingIptv: async (internetId, setup = '') => {
+    const o = typeof setup === 'string' ? { branch_code: setup } : (setup || {});
+    return post('/iptv_pending_account.php', {
+      internet_id: toNum(internetId),
+      ...(o.branch_code ? { branch_code: o.branch_code } : {}),
+      ...(o.has_box === true || o.has_box === false ? { has_box: o.has_box } : {}),
+      ...(o.has_box && o.stb ? { stb: String(o.stb).toUpperCase() } : {}),
+      ...(o.iptv_id ? { iptv_id: toNum(o.iptv_id) } : {}),
+    });
+  },
+  // is this STB free at Pioneer for the operator of this internet account?
+  checkIptvStb: async (internetId, stb) =>
+    post('/iptv_pending_account.php', { internet_id: toNum(internetId), stb: String(stb || '').toUpperCase(), check_stb: true }),
+  // Change plan of an active internet account / combo (change_plan.php)
+  getChangePlanOptions: async (internetId) => get(`/change_plan.php?internet_id=${q(internetId)}`),
+  changePlan: async (body) => post('/change_plan.php', body),
   deactivateOtt: async (ottId) => post('/ott_deactivate.php', { ott_id: toNum(ottId) }),
 
   // One customer by its OneBSS id (works on a page reload, when only the id from the URL is known).
@@ -727,6 +911,13 @@ export const OneBssApi = {
 
   // customers_list.php — filtering, search, sorting and paging are server-side.
   //   extra: { status, partner_id, sort, dir, range }
+  // Combo Subscribers list: { page, limit, status: all|active|expired, search, combo_type }
+  getComboUsers: async (q = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(q || {}).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== '' && !(k === 'status' && v === 'all')) params.set(k, String(v)); });
+    return get(`/combo_users.php?${params.toString()}`);
+  },
+
   getCustomersList: async (page = 1, limit = 100, type = '', search = '', extra = {}) => {
     const params = new URLSearchParams();
     params.set('page', String(page));
@@ -813,7 +1004,7 @@ export const OneBssApi = {
   // ------------------------------------------------------------------
   // Recharge
   // ------------------------------------------------------------------
-  // Same endpoint for Recharge and Advance Renewal. Errors (402 low wallet,
+  // Same endpoint for Recharge and Renewal. Errors (402 low wallet,
   // 409 in progress, 429 rate limit, 502 gateway failure + refund) come back as-is.
   // clientRef: one id per attempt (newClientRef()). The server never charges the same ref
   // twice, and getRechargeStatus() can find out what happened if the response is lost.
@@ -839,14 +1030,26 @@ export const OneBssApi = {
 
   // Combo: one internet account + one STB of the same customer, renewed with a combo plan
   // plus optional Broadcaster / A-la-carte add-ons.
-  getComboRechargeOptions: async (internetId, iptvId) =>
-    get(`/combo_recharge_options.php?internet_id=${q(internetId)}&iptv_id=${q(iptvId)}`),
+  getComboRechargeOptions: async (internetId, iptvId, ottId = null) =>
+    get(`/combo_recharge_options.php?internet_id=${q(internetId)}&iptv_id=${q(iptvId)}${ottId ? `&ott_id=${q(ottId)}` : ''}`),
+
+  // Internet + OTT combo: one internet account + one OTT account of the same customer
+  getComboOttOptions: async (internetId, ottId) =>
+    get(`/combo_ott_recharge.php?internet_id=${q(internetId)}&ott_id=${q(ottId)}`),
+  rechargeComboOtt: async ({ internetId, ottId, comboId, clientRef }) =>
+    post('/combo_ott_recharge.php', {
+      internet_id: toNum(internetId),
+      ott_id: toNum(ottId),
+      combo_id: toNum(comboId),
+      ...(clientRef ? { client_ref: clientRef } : {}),
+    }),
 
   // -> 200 success | 207 partial (internet renewed, IPTV not) | 202 pending | 4xx/5xx
-  rechargeCombo: async ({ internetId, iptvId, comboId, addonSubPlanIds = [], clientRef }) =>
+  rechargeCombo: async ({ internetId, iptvId, ottId = null, comboId, addonSubPlanIds = [], clientRef }) =>
     post('/combo_recharge.php', {
       internet_id: toNum(internetId),
       iptv_id: toNum(iptvId),
+      ...(ottId ? { ott_id: toNum(ottId) } : {}),
       combo_id: toNum(comboId),
       addon_sub_plan_ids: (addonSubPlanIds || []).map(toNum),
       ...(clientRef ? { client_ref: clientRef } : {}),
@@ -860,6 +1063,8 @@ export const OneBssApi = {
   // A recharge that did not go through (wallet already debited): checks the provider's
   // current expiry and, only if the account did not renew, sends the same renewal again.
   recheckRecharge: async (logId) => post('/recharge_recheck.php', { log_id: toNum(logId) }),
+  // a recharge the provider refused: checked again, then refunded (recharge_cancel.php)
+  cancelRecharge: async (logId, reason = '') => post('/recharge_cancel.php', { log_id: toNum(logId), reason }),
 
   // Customer prices of an operator (customer_prices.php): one price per package for all customers.
   getCustomerPrices: async (partnerId) => get(`/customer_prices.php${partnerId ? `?partner_id=${q(partnerId)}` : ''}`),
@@ -867,6 +1072,24 @@ export const OneBssApi = {
   saveCustomerPrices: async (partnerId, items = []) =>
     post('/customer_prices.php', { ...(partnerId ? { partner_id: toNum(partnerId) } : {}), items }),
   // Online recharge on/off for one customer of an operator (customer_online_access.php)
+  // Payment gateway accounts (pg/pg_accounts.php): secrets are sent once and never come back
+  getPgAccounts: async () => get('/pg/pg_accounts.php'),
+  savePgAccount: async (body) => post('/pg/pg_accounts.php', { action: 'save', ...body }),
+  deletePgAccount: async (id) => post('/pg/pg_accounts.php', { action: 'delete', id: toNum(id) }),
+  // Customer app login of one customer + their online payments (customer_login_admin.php)
+  getCustomerLogin: async (custId) => get(`/customer_login_admin.php?cust_id=${q(custId)}`),
+  setCustomerLoginPassword: async (custId, password) => post('/customer_login_admin.php', { cust_id: toNum(custId), action: 'set', password }),
+  setCustomerLoginEnabled: async (custId, enabled) => post('/customer_login_admin.php', { cust_id: toNum(custId), action: enabled ? 'enable' : 'disable' }),
+  retryCustomerPayment: async (paymentId) => post('/customer_login_admin.php', { action: 'retry', payment_id: toNum(paymentId) }),
+  assignPgAccountMany: async (partnerIds, purpose, accountId) => post('/pg/pg_accounts.php', { action: 'assign_many', partner_ids: partnerIds.map(toNum), purpose, pg_account_id: toNum(accountId) }),
+  getPgAssignmentsFor: async (partnerId) => get(`/pg/pg_accounts.php?op=assign&partner_id=${q(partnerId)}`),
+  getPgAssignments: async (topId) => get(`/pg/pg_accounts.php?op=assign${topId ? `&top_id=${q(topId)}` : ''}`),
+  assignPgAccount: async (partnerId, purpose, accountId) => post('/pg/pg_accounts.php', { action: 'assign', partner_id: toNum(partnerId), purpose, pg_account_id: toNum(accountId) }),
+  // Online recharge per account (customer_online_plans.php): type, account(s), package, customer price.
+  getOnlinePlans: async (custId) => get(`/customer_online_plans.php?cust_id=${q(custId)}`),
+  getOnlinePlanOptions: async (partnerId, type) => get(`/customer_online_plans.php?op=options&partner_id=${q(partnerId)}&type=${q(type)}`),
+  saveOnlinePlan: async (body) => post('/customer_online_plans.php', body),
+  turnOffOnlinePlan: async (id) => post('/customer_online_plans.php', { action: 'off', id: toNum(id) }),
   setCustomerOnlineAccess: async (custId, partnerId, enabled) =>
     post('/customer_online_access.php', { cust_id: toNum(custId), partner_id: toNum(partnerId), enabled: !!enabled }),
 
@@ -983,7 +1206,7 @@ export const OneBssApi = {
   syncIptvBranches: async (partnerId, key = '') =>
     post('/iptv_branch_sync.php', { partner_id: toNum(partnerId), key: String(key || '') }),
 
-  getIptvBranchMapping: async (partnerId) => get(`/iptv_branch_mapping.php?partner_id=${q(partnerId)}`),
+  getIptvBranchMapping: async (partnerId, assignedOnly = false) => get(`/iptv_branch_mapping.php?partner_id=${q(partnerId)}${assignedOnly ? '&assigned_only=1' : ''}`),
 
   assignIptvBranchMapping: async (partnerId, branchIds = []) =>
     post('/iptv_branch_mapping.php', { partner_id: toNum(partnerId), branch_ids: (branchIds || []).map(toNum) }),

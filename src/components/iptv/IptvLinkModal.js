@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ScrollView, TextInput, ActivityIndicator } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from '../toast/toast';
 import { OneBssApi } from '../../services/oneBssApi';
 import { ModalShell, Btn, Note, SearchSelect } from '../internet/shared';
 

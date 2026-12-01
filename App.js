@@ -3,16 +3,16 @@ import './src/utils/browserPolyfill';
 import React, { useState } from 'react';
 import { StyleSheet, View, SafeAreaView, StatusBar, useWindowDimensions, Text, TouchableOpacity, Platform } from 'react-native';
 import { COLORS } from './src/constants/theme';
-import { setApiConfig, onUnauthorized, isJwtExpired, clearStoredSession, OneBssApi } from './src/services/oneBssApi';
+import { setApiConfig, onUnauthorized, notifyUnauthorized, isJwtExpired, clearStoredSession, OneBssApi, startSessionKeeper } from './src/services/oneBssApi';
 import { Sidebar } from './src/components/Sidebar';
 import { Header } from './src/components/Header';
 import { usePullToRefresh } from './src/components/PullToRefresh';
 import { ProfileUpdatePrompt } from './src/components/partners/ProfileUpdatePrompt';
 import { DashboardScreen } from './src/screens/DashboardScreen';
 import { PartnerScreen } from './src/screens/PartnerScreen';
-import { CustomerPricesPage } from './src/components/plans/CustomerPricesPage';
 import { CustomerScreen } from './src/screens/CustomerScreen';
 import { OttSubscribersScreen } from './src/screens/OttSubscribersScreen';
+import { ComboSubscribersScreen } from './src/screens/ComboSubscribersScreen';
 import { InventoryScreen } from './src/screens/InventoryScreen';
 import { DhcpDevicesScreen } from './src/screens/DhcpDevicesScreen';
 import { IptvRenewalsScreen } from './src/screens/IptvRenewalsScreen';
@@ -25,11 +25,18 @@ import { AuthLogsScreen } from './src/screens/AuthLogsScreen';
 import { ComplaintsScreen } from './src/screens/ComplaintsScreen';
 import { LeadsScreen } from './src/screens/LeadsScreen';
 import { BackupsScreen } from './src/screens/BackupsScreen';
+import { LoginDomainsScreen } from './src/screens/LoginDomainsScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { StaffScreen } from './src/screens/StaffScreen';
 import { ActivityLogScreen } from './src/screens/ActivityLogScreen';
-import { isStaffUser, tabAllowed, firstAllowedTab, inventoryHome } from './src/services/staffAccess';
-import { ToastContainer, toast } from 'react-toastify';
+import { PaymentGatewaysScreen } from './src/screens/PaymentGatewaysScreen';
+import { PlanMarginsScreen } from './src/screens/PlanMarginsScreen';
+import { TransactionsScreen } from './src/screens/TransactionsScreen';
+import { UnderReviewScreen } from './src/screens/UnderReviewScreen';
+import { isStaffUser, tabAllowed, firstAllowedTab, inventoryHome, packagesHome } from './src/services/staffAccess';
+import { toast } from './src/components/toast/toast';
+import { ToastViewport } from './src/components/toast/ToastViewport';
+import { ConfirmHost } from './src/components/confirm/confirmDialog';
 import { createPortal } from 'react-dom';
 
 // Web: text fields sit inside their own bordered boxes (search bars, forms), so the browser's
@@ -45,14 +52,15 @@ if (Platform.OS === 'web' && typeof document !== 'undefined' && !document.getEle
 // is `position:relative; z-index:0` — a stacking context the toasts can't escape from inside
 // the app tree. So toasts were drawn BEHIND open modals. Render the toast container in its
 // own portal on <body>, above everything.
-const TOAST_CONTAINER_STYLE = { zIndex: 2147483647 };
+// OneBSS toasts (src/components/toast): top right, full width on phones, no duplicates.
 const ToastHost = () => {
   if (Platform.OS !== 'web') return null;
-  const toasts = <ToastContainer position="top-right" autoClose={3500} theme="colored" style={TOAST_CONTAINER_STYLE} />;
-  if (Platform.OS === 'web' && typeof document !== 'undefined') {
-    return createPortal(toasts, document.body);
-  }
-  return toasts;
+  return (
+    <>
+      <ToastViewport />
+      <ConfirmHost />
+    </>
+  );
 };
 
 // A crash in any screen shows a message with Retry instead of a blank page.
@@ -89,11 +97,13 @@ class ErrorBoundary extends React.Component {
 }
 
 const VALID_TABS = [
-  'dashboard', 'partners', 'customers', 'iptv_customers', 'ott_customers',
-  'customer_prices', 'inventory', 'inventory_devices', 'inventory_inward',
+  'dashboard', 'partners', 'customers', 'iptv_customers', 'ott_customers', 'combo_customers',
+  'inventory', 'inventory_devices', 'inventory_inward',
   'inventory_catalog', 'dhcp_devices', 'iptv_renewals', 'payu_payments',
   'wallet', 'nas', 'ip_pools', 'nms', 'auth_logs', 'complaints', 'leads',
-  'backups', 'staff', 'activity',
+  'backups', 'login_domains', 'staff', 'activity', 'plan_margins',
+  'packages_internet', 'packages_iptv', 'packages_ott', 'packages_combo', 'payment_gateways',
+  'transactions',
 ];
 
 export default function App() {
@@ -167,6 +177,9 @@ function MainApp() {
   const [customerInitialRange, setCustomerInitialRange] = useState(initialNav.range || ''); // expiry / registration range
   const [customerInitialSearch, setCustomerInitialSearch] = useState('');
   const [globalRefreshKey, setGlobalRefreshKey] = useState(0);
+  // bumps after a change went through (recharge, edit, add, delete) or when the user comes back
+  // to this tab: read-only screens (dashboard, transactions, OTT list) load again
+  const [dataVersion, setDataVersion] = useState(0);
   usePullToRefresh(true); // phones: pull down at the top of a page to reload it
   const [user, setUserState] = useState(getInitialUserState());
   const [partnerCreateRole, setPartnerCreateRole] = useState(null);
@@ -370,20 +383,67 @@ function MainApp() {
   // Listen for API 401/403 or session expiration events to log out and show login screen
   React.useEffect(() => {
     const unsubscribe = onUnauthorized((reason) => {
-      toast.error(reason || 'Session expired. Please log in again.');
+      // one message only (oneBssApi reports the end of a login once)
+      toast.add({ type: 'error', title: 'Session ended', description: reason || 'Please log in again.', session: true, timeout: 8000 });
       handleLogout();
     });
     return () => unsubscribe();
   }, []);
 
-  // Periodically check if active user session token has expired
+  // A change went through (oneBssApi 'onebss:data-changed'): wallet + read-only screens reload.
+  // Back on this tab after 2+ minutes away: the same, and the customer screen re-reads too.
+  React.useEffect(() => {
+    let t = null;
+    const onChanged = () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        setDataVersion((v) => v + 1);
+        try { window.dispatchEvent(new Event('onebss:wallet-changed')); } catch (e) {}
+      }, 700);
+    };
+    let hiddenAt = 0;
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+      if (hiddenAt && Date.now() - hiddenAt >= 2 * 60 * 1000) {
+        try { window.dispatchEvent(new CustomEvent('onebss:data-changed', { detail: { reason: 'focus' } })); } catch (e) {}
+      }
+      hiddenAt = 0;
+    };
+    window.addEventListener('onebss:data-changed', onChanged);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('onebss:data-changed', onChanged);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  // Sliding session: while the user is active the token is renewed (refresh_token.php), so the
+  // login ends only after 6 hours without activity. A renewed token replaces the one in `user`.
+  const loggedIn = !!user?.token;
+  React.useEffect(() => {
+    if (!loggedIn) return undefined;
+    const stop = startSessionKeeper();
+    const onToken = (e) => {
+      const t = e?.detail?.token;
+      if (t) setUserState((prev) => (prev && prev.token !== t ? { ...prev, token: t } : prev));
+    };
+    window.addEventListener('onebss:token', onToken);
+    return () => {
+      window.removeEventListener('onebss:token', onToken);
+      stop();
+    };
+  }, [loggedIn]);
+
+  // Periodically check if active user session token has expired (the newest token, renewed or not)
   React.useEffect(() => {
     if (!user?.token) return;
 
     const checkTokenExpiry = () => {
-      if (isJwtExpired(user.token)) {
-        toast.error('Session expired. Please log in again.');
-        handleLogout();
+      let latest = user.token;
+      try { latest = localStorage.getItem('onebss_token') || user.token; } catch (e) {}
+      if (isJwtExpired(latest)) {
+        notifyUnauthorized('Your session expired. Please log in again.');
       }
     };
 
@@ -460,6 +520,20 @@ function MainApp() {
     );
   }
 
+  // a new operator waiting for review sees only the "Under review" page
+  if (user.review === 'pending' && String(user.role || '').toLowerCase() === 'operator') {
+    return (
+      <SafeAreaView style={styles.container}>
+        <UnderReviewScreen
+          user={user}
+          onApproved={() => handleSetUser({ ...user, review: undefined })}
+          onLogout={handleLogout}
+        />
+        <ToastHost />
+      </SafeAreaView>
+    );
+  }
+
   const renderActiveScreen = () => {
     if (isStaffUser(user) && !firstAllowedTab(user)) {
       return (
@@ -478,6 +552,7 @@ function MainApp() {
           <DashboardScreen
             user={user}
             refreshSignal={globalRefreshKey}
+            dataSignal={dataVersion}
             onNavigateToCustomers={handleNavigateToCustomers}
             onNavigateToPartners={handleNavigateToPartners}
           />
@@ -500,11 +575,10 @@ function MainApp() {
         return <CustomerScreen key="customers" refreshSignal={globalRefreshKey} user={user} isIptvMode={false} initialFilter={customerInitialFilter} initialRange={customerInitialRange} initialSearch={customerInitialSearch} onSwitchMode={(mode) => setActiveTab(mode)} onAutoCloseSidebar={() => setSidebarCollapsed(true)} />;
       case 'iptv_customers':
         return <CustomerScreen key="iptv" refreshSignal={globalRefreshKey} user={user} isIptvMode={true} initialFilter={customerInitialFilter} initialRange={customerInitialRange} initialSearch={customerInitialSearch} onSwitchMode={(mode) => setActiveTab(mode)} onAutoCloseSidebar={() => setSidebarCollapsed(true)} />;
+      case 'combo_customers':
+        return <ComboSubscribersScreen user={user} refreshSignal={globalRefreshKey + dataVersion} />;
       case 'ott_customers':
-        return <OttSubscribersScreen user={user} refreshSignal={globalRefreshKey} initialRange={customerInitialRange} />;
-      case 'customer_prices':
-        // operators: one customer price per package for all their customers
-        return <CustomerPricesPage key={`cp_${globalRefreshKey}`} partnerId={user?.partner_id} partnerName={user?.partner_name} readOnly={String(user?.role || '').toLowerCase() !== 'operator'} />;
+        return <OttSubscribersScreen user={user} refreshSignal={globalRefreshKey + dataVersion} initialRange={customerInitialRange} />;
       case 'inventory':
       case 'inventory_inward':
       case 'inventory_devices':
@@ -536,26 +610,26 @@ function MainApp() {
       case 'dhcp_devices':
         // super admin only
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') {
-          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
+          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} dataSignal={dataVersion} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
         }
         return <DhcpDevicesScreen user={user} refreshSignal={globalRefreshKey} />;
       case 'iptv_renewals':
         // super admin only (the API answers 403 to everyone else)
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') {
-          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
+          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} dataSignal={dataVersion} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
         }
         return <IptvRenewalsScreen refreshSignal={globalRefreshKey} />;
       case 'nms':
         // Networking › NMS — super admin (and its staff) only
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') {
-          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
+          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} dataSignal={dataVersion} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
         }
         return <NmsScreen user={user} refreshSignal={globalRefreshKey} />;
       case 'nas':
       case 'ip_pools':
         // Networking — super admin only (the API answers 403 to everyone else)
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') {
-          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
+          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} dataSignal={dataVersion} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
         }
         return activeTab === 'nas'
           ? <NasScreen refreshSignal={globalRefreshKey} onOpenPools={() => setActiveTab('ip_pools')} />
@@ -568,6 +642,10 @@ function MainApp() {
         // super admin only (the API checks it too)
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') return null;
         return <BackupsScreen user={user} refreshSignal={globalRefreshKey} />;
+      case 'login_domains':
+        // super admin only (the API checks it too)
+        if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') return null;
+        return <LoginDomainsScreen key={`ld${globalRefreshKey}`} />;
       case 'auth_logs':
         // super admin (and its staff) only — the API enforces it too
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') return null;
@@ -575,13 +653,13 @@ function MainApp() {
       case 'payu_payments':
         // super admin only
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') {
-          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
+          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} dataSignal={dataVersion} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
         }
-        return <PayuPaymentsScreen refreshSignal={globalRefreshKey} />;
+        return <PayuPaymentsScreen refreshSignal={globalRefreshKey} user={user} />;
       case 'wallet':
         // operator's own wallet: add money (PayU) + transactions
         if (String(user?.role || '').toLowerCase() !== 'operator') {
-          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
+          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} dataSignal={dataVersion} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
         }
         return (
           <WalletScreen
@@ -593,12 +671,33 @@ function MainApp() {
             onPaid={() => setActiveTab('dashboard')}
           />
         );
+      case 'plan_margins':
+      case 'packages_internet':
+      case 'packages_iptv':
+      case 'packages_ott':
+      case 'packages_combo':
+        // operators too: their packages and what they pay (read-only)
+        return (
+          <PlanMarginsScreen
+            user={user}
+            refreshSignal={globalRefreshKey}
+            service={(activeTab === 'plan_margins' ? packagesHome(user) : activeTab).replace('packages_', '')}
+            onService={(svc) => setActiveTab(`packages_${svc}`)}
+          />
+        );
+      case 'transactions':
+        // every wallet entry and recharge of this login and everyone below it
+        return <TransactionsScreen user={user} refreshSignal={globalRefreshKey + dataVersion} />;
+      case 'payment_gateways':
+        // the super admin and the Super Distributors: their PayU / Razorpay / HDFC accounts, given to operators
+        if (String(user?.role || '').toLowerCase() === 'operator') return null;
+        return <PaymentGatewaysScreen key={`pg_${globalRefreshKey}`} user={user} />;
       case 'staff':
         return <StaffScreen user={user} refreshSignal={globalRefreshKey} />;
       case 'activity':
         return <ActivityLogScreen user={user} refreshSignal={globalRefreshKey} />;
       default:
-        return <DashboardScreen user={user} refreshSignal={globalRefreshKey} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
+        return <DashboardScreen user={user} refreshSignal={globalRefreshKey} dataSignal={dataVersion} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
     }
   };
 
@@ -617,8 +716,8 @@ function MainApp() {
         return { title: 'IPTV Subscribers'};
       case 'ott_customers':
         return { title: 'OTT Subscribers' };
-      case 'customer_prices':
-        return { title: 'Customer Prices', subtitle: 'What your customers pay, per package' };
+      case 'combo_customers':
+        return { title: 'Combo Subscribers' };
       case 'inventory':
         return { title: 'Inventory', subtitle: 'ONU stock, vendors and models' };
       case 'dhcp_devices':
@@ -639,10 +738,24 @@ function MainApp() {
         return { title: 'Leads', subtitle: 'Prospective customers' };
       case 'backups':
         return { title: 'Backups', subtitle: 'KYC documents and database backups on Google Drive' };
+      case 'login_domains':
+        return { title: 'Login Domains', subtitle: 'Who can log in on which website' };
       case 'auth_logs':
         return { title: 'Auth Logs', subtitle: 'RADIUS login attempts (accept / reject) through a NAS' };
       case 'wallet':
         return { title: 'Wallet', subtitle: 'Add money and see your transactions' };
+      case 'transactions':
+        return { title: 'Transactions', subtitle: '' };
+      case 'plan_margins':
+      case 'packages_internet':
+      case 'packages_iptv':
+      case 'packages_ott':
+      case 'packages_combo': {
+        const svc = { packages_iptv: 'IPTV', packages_ott: 'OTT', packages_combo: 'Combo' }[activeTab] || 'Internet';
+        return { title: `${svc} Packages`, subtitle: '' };
+      }
+      case 'payment_gateways':
+        return { title: 'Payment Gateways', subtitle: 'Your gateway accounts and which operator uses which' };
       case 'staff':
         return { title: 'Staff & Roles', subtitle: 'Your office staff, their logins and what each role may do' };
       case 'activity':

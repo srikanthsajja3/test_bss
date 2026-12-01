@@ -3,10 +3,21 @@ import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Platform } from '
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { isSuperAdmin } from './internet/shared';
-import { isStaffUser, tabAllowed, customersTabFor, inventoryHome } from '../services/staffAccess';
+import { isStaffUser, tabAllowed, customersTabFor, inventoryHome, packagesHome } from '../services/staffAccess';
+import { decodeJwt } from '../services/oneBssApi';
+import { ChangePasswordModal } from './ChangePasswordModal';
 
 // Networking group (super admin): NAS and IP Pools pages
 const NETWORKING_TABS = ['nas', 'ip_pools', 'nms', 'auth_logs'];
+
+// Packages group: Internet, IPTV, OTT, Combo (which packages each partner gets + margins)
+const PACKAGE_TABS = ['plan_margins', 'packages_internet', 'packages_iptv', 'packages_ott', 'packages_combo'];
+const PACKAGE_SUBS = [
+  { id: 'packages_internet', label: 'Internet', icon: 'wifi', color: '#0284c7' },
+  { id: 'packages_iptv', label: 'IPTV', icon: 'tv', color: '#7c3aed' },
+  { id: 'packages_ott', label: 'OTT', icon: 'play-circle', color: '#0ea5e9' },
+  { id: 'packages_combo', label: 'Combo', icon: 'layers', color: '#db2777' },
+];
 
 // Inventory group: Inward Stock, Devices Stock, Vendors & Models
 const INVENTORY_TABS = [
@@ -17,15 +28,22 @@ const INVENTORY_TABS = [
 ];
 
 export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, onToggleCollapse, onMouseEnter, onMouseLeave }) => {
+  const [pwOpen, setPwOpen] = React.useState(false);
   const isOperator = user?.role === 'operator';
   const isSuper = isSuperAdmin(user);
+  // a Super Distributor (admin directly under the super admin); older sessions: read the token
+  // company name: the saved user, else the login token (it carries company_name)
+  const companyName = user?.company_name || decodeJwt(user?.token || '')?.company_name || '';
+  const isTopAdmin = user?.role === 'admin' && !!(user?.is_top ?? decodeJwt(user?.token || '')?.is_top);
   const allItems = isOperator
     ? [
         { id: 'dashboard', label: 'Dashboard', icon: 'grid' },
         { id: 'customers', label: 'Subscribers', icon: 'users' },
-        { id: 'customer_prices', label: 'Customer Prices', icon: 'tag' },
+        // the packages given to the operator and what it pays (read-only)
+        { id: 'packages', label: 'Packages', icon: 'package' },
         { id: 'inventory', label: 'Inventory', icon: 'box' },
         { id: 'wallet', label: 'Wallet', icon: 'credit-card' },
+        { id: 'transactions', label: 'Transactions', icon: 'list' },
         { id: 'complaints', label: 'Complaints', icon: 'alert-circle' },
         { id: 'leads', label: 'Leads', icon: 'user-plus' },
         { id: 'staff', label: 'Staff & Roles', icon: 'user-check' },
@@ -35,6 +53,9 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
         { id: 'dashboard', label: 'Dashboard', icon: 'grid' },
         { id: 'customers', label: 'Subscribers', icon: 'users' },
         { id: 'partners', label: 'Partners', icon: 'briefcase' },
+        { id: 'packages', label: 'Packages', icon: 'package' },
+        // every wallet entry and recharge of this login and everyone below it
+        { id: 'transactions', label: 'Transactions', icon: 'list' },
         ...(isSuper ? [{ id: 'networking', label: 'Networking', icon: 'share-2' }] : []),
         { id: 'complaints', label: 'Complaints', icon: 'alert-circle' },
         { id: 'leads', label: 'Leads', icon: 'user-plus' },
@@ -42,12 +63,15 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
         ...(isSuper ? [{ id: 'dhcp_devices', label: 'DHCP-devices', icon: 'server' }] : []),
         ...(isSuper ? [{ id: 'iptv_renewals', label: 'IPTV Auto-Renewals', icon: 'repeat' }] : []),
         ...(isSuper ? [{ id: 'payu_payments', label: 'Online Payments', icon: 'credit-card' }] : []),
+        // gateway accounts: the super admin and Super Distributors (is_top in the login token)
+        ...(isSuper || isTopAdmin ? [{ id: 'payment_gateways', label: 'Payment Gateways', icon: 'key' }] : []),
         { id: 'staff', label: 'Staff & Roles', icon: 'user-check' },
         { id: 'activity', label: 'Activity Log', icon: 'clock' },
         ...(isSuper ? [{ id: 'backups', label: 'Backups', icon: 'database' }] : []),
+        ...(isSuper ? [{ id: 'login_domains', label: 'Login Domains', icon: 'globe' }] : []),
       ];
   // a staff login sees only the pages its role allows
-  const menuItems = allItems.filter((it) => tabAllowed(user, it.id === 'customers' ? 'subscribers' : it.id));
+  const menuItems = allItems.filter((it) => tabAllowed(user, it.id === 'customers' ? 'subscribers' : it.id === 'packages' ? 'plan_margins' : it.id));
   // Networking opens the first of its pages this login may see
   const networkingSubs = [
     { id: 'nas', label: 'NAS', icon: 'server' },
@@ -87,12 +111,14 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
       <ScrollView style={styles.menuScroll} contentContainerStyle={styles.menuList} showsVerticalScrollIndicator dataSet={{ sidebarMenu: '1' }}>
         {menuItems.map((item) => {
           const isActive = item.id === 'customers'
-            ? (activeTab === 'customers' || activeTab === 'iptv_customers' || activeTab === 'ott_customers')
+            ? (activeTab === 'customers' || activeTab === 'iptv_customers' || activeTab === 'ott_customers' || activeTab === 'combo_customers')
             : item.id === 'networking'
               ? NETWORKING_TABS.includes(activeTab)
               : item.id === 'inventory'
                 ? INVENTORY_TABS.includes(activeTab)
-                : activeTab === item.id;
+                : item.id === 'packages'
+                  ? PACKAGE_TABS.includes(activeTab)
+                  : activeTab === item.id;
           return (
             <React.Fragment key={item.id}>
               <TouchableOpacity
@@ -108,7 +134,9 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                       ? customersTabFor(user)
                       : item.id === 'inventory'
                         ? inventoryHome(user, isSuper)
-                        : item.id
+                        : item.id === 'packages'
+                          ? packagesHome(user)
+                          : item.id
                 )}
                 title={item.label}
               >
@@ -123,6 +151,24 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                   </Text>
                 )}
               </TouchableOpacity>
+
+              {item.id === 'packages' && !isCollapsed && (
+                <View style={styles.treeContainer}>
+                  {PACKAGE_SUBS.filter((sub) => tabAllowed(user, sub.id)).map((sub) => {
+                    const on = activeTab === sub.id || (sub.id === 'packages_internet' && activeTab === 'plan_margins');
+                    return (
+                      <TouchableOpacity
+                        key={sub.id}
+                        style={[styles.treeSubItem, on && { backgroundColor: `${sub.color}14` }]}
+                        onPress={() => onSelectTab(sub.id)}
+                      >
+                        <Feather name={sub.icon} size={13} color={on ? sub.color : COLORS.textMuted} />
+                        <Text style={[styles.treeSubText, on && { color: sub.color, fontWeight: '700' }]}>{sub.label}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
 
               {item.id === 'networking' && !isCollapsed && (
                 <View style={styles.treeContainer}>
@@ -203,6 +249,19 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                     <Feather name="play-circle" size={13} color={activeTab === 'ott_customers' ? '#0ea5e9' : COLORS.textMuted} />
                     <Text style={[styles.treeSubText, activeTab === 'ott_customers' && { color: '#0ea5e9', fontWeight: '700' }]}>
                       OTT Users
+                    </Text>
+                  </TouchableOpacity>
+                  ) : null}
+
+                  {/* Tree branch 4: Combo Users */}
+                  {tabAllowed(user, 'combo_customers') ? (
+                  <TouchableOpacity
+                    style={[styles.treeSubItem, activeTab === 'combo_customers' && { backgroundColor: 'rgba(234,88,12,0.1)' }]}
+                    onPress={() => onSelectTab('combo_customers')}
+                  >
+                    <Feather name="layers" size={13} color={activeTab === 'combo_customers' ? '#ea580c' : COLORS.textMuted} />
+                    <Text style={[styles.treeSubText, activeTab === 'combo_customers' && { color: '#ea580c', fontWeight: '700' }]}>
+                      Combo Users
                     </Text>
                   </TouchableOpacity>
                   ) : null}
@@ -292,26 +351,34 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
         })}
       </ScrollView>
 
+      <ChangePasswordModal visible={pwOpen} onClose={() => setPwOpen(false)} />
       {/* Footer User Badge */}
       <View style={[styles.footerSection, isCollapsed && styles.footerSectionCollapsed]}>
         <View style={[styles.userBadge, isCollapsed && styles.userBadgeCollapsed]}>
           <View style={styles.avatar}>
             <Text style={styles.avatarText}>
-              {(staff ? staff.staff_name : user?.partner_name) ? String(staff ? staff.staff_name : user.partner_name).charAt(0).toUpperCase() : 'A'}
+              {String((staff ? staff.staff_name : (companyName || user?.partner_name || user?.username)) || 'A').charAt(0).toUpperCase()}
             </Text>
           </View>
 
           {!isCollapsed && (
             <View style={{ flex: 1, marginLeft: 10 }}>
               <Text style={styles.username} numberOfLines={1}>
-                {staff ? staff.staff_name : (user?.partner_name || user?.username || 'Operator Account')}
+                {staff ? staff.staff_name : (companyName || user?.partner_name || user?.username || 'Operator Account')}
               </Text>
-              <Text style={styles.userrole} numberOfLines={1}>
-                {staff ? `STAFF · ${String(staff.role_name || '').toUpperCase()} · ${user?.partner_name || ''}` : (user?.role ? user.role.toUpperCase() : 'OPERATOR')}
+              <Text style={[styles.userrole, !staff && user?.username && { textTransform: 'none', fontSize: 11 }]} numberOfLines={1}>
+                {staff
+                  ? `STAFF · ${String(staff.role_name || '').toUpperCase()} · ${companyName || user?.partner_name || ''}`
+                  : (user?.username ? `@${user.username}` : (user?.role ? user.role.toUpperCase() : 'OPERATOR'))}
               </Text>
             </View>
           )}
 
+          {!isCollapsed && !user?.is_impersonation && (
+            <TouchableOpacity style={styles.pwBtn} onPress={() => setPwOpen(true)} accessibilityLabel="Change password">
+              <Feather name="key" size={15} color={COLORS.textMuted} />
+            </TouchableOpacity>
+          )}
           {!isCollapsed && (
             <TouchableOpacity style={styles.logoutBtn} onPress={onLogout || (() => onSelectTab && onSelectTab('login'))}>
               <Feather name="log-out" size={16} color={COLORS.accentRose} />
@@ -504,6 +571,12 @@ const styles = StyleSheet.create({
     fontSize: 9,
     color: COLORS.textMuted,
     textTransform: 'uppercase',
+  },
+  pwBtn: {
+    padding: 6,
+    borderRadius: 8,
+    marginRight: 6,
+    backgroundColor: 'rgba(0,0,0,0.04)',
   },
   logoutBtn: {
     padding: 6,

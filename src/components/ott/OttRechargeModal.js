@@ -5,6 +5,7 @@ import { COLORS } from '../../constants/theme';
 import { OneBssApi } from '../../services/oneBssApi';
 import { ModalShell, Btn, KV, Note } from '../internet/shared';
 import { formatApiDate } from '../CustomerAccountsOverview';
+import { confirmDialog } from '../confirm/confirmDialog';
 
 export const OTT = '#0ea5e9';
 const money = (v) => {
@@ -13,12 +14,12 @@ const money = (v) => {
 };
 
 /**
- * OTT Recharge / Advance Renewal. Packages come from ott_recharge_plans.php at the operator's
+ * OTT Recharge / Renewal. Packages come from ott_recharge_plans.php at the operator's
  * price. While the current package is running only that package + duration can be renewed.
  *
  * Props: visible, onClose, account (raw ott_accounts[i]), onConfirm(subPlanId, plan) -> Promise<boolean>
  */
-export const OttRechargeModal = ({ visible, onClose, account, onConfirm }) => {
+export const OttRechargeModal = ({ visible, inline = false, onClose, account, onConfirm }) => {
   const { width } = useWindowDimensions();
   const wide = width >= 760;
   const [loading, setLoading] = useState(false);
@@ -45,7 +46,7 @@ export const OttRechargeModal = ({ visible, onClose, account, onConfirm }) => {
       const d = res.data?.data || {};
       setPlans(d.plans || []);
       setAcc(d.account || null);
-      // advance renewal: preselect the current package
+      // renewal: preselect the current package
       if (d.account?.is_active && d.account?.sub_plan_id) setSelected(d.account.sub_plan_id);
     })();
     return () => {
@@ -58,6 +59,13 @@ export const OttRechargeModal = ({ visible, onClose, account, onConfirm }) => {
 
   const confirm = async () => {
     if (!plan || submitting) return;
+    const ok0 = await confirmDialog({
+      title: isAdvance ? 'Renew this OTT account?' : 'Recharge this OTT account?',
+      description: 'The amount is debited from the wallet as soon as you continue.',
+      lines: [['OTT', account.subscriber_id || `#${account.id}`], ['Plan', plan.plan_name || plan.name || plan.duration || '—'], ['Amount', money(plan.price)]],
+      confirmLabel: isAdvance ? 'Yes, renew' : 'Yes, recharge',
+    });
+    if (!ok0) return;
     setSubmitting(true);
     try {
       const ok = await onConfirm(plan.sub_plan_id, plan);
@@ -109,9 +117,9 @@ export const OttRechargeModal = ({ visible, onClose, account, onConfirm }) => {
   );
 
   return (
-    <ModalShell
+    <ModalShell inline={inline}
       visible={visible}
-      title={`${isAdvance ? 'Advance Renewal' : 'Recharge'} — OTT ${account.subscriber_id || `#${account.id}`}`}
+      title={`${isAdvance ? 'Renewal' : 'Recharge'} — OTT ${account.subscriber_id || `#${account.id}`}`}
       icon={isAdvance ? 'fast-forward' : 'play-circle'}
       iconColor={OTT}
       onClose={onClose}
@@ -121,7 +129,7 @@ export const OttRechargeModal = ({ visible, onClose, account, onConfirm }) => {
         <>
           <Btn label="Cancel" kind="ghost" onPress={onClose} disabled={submitting} />
           <Btn
-            label={`${isAdvance ? 'Confirm Advance Renewal' : 'Confirm Recharge'}${plan ? ` · ${money(plan.price)}` : ''}`}
+            label={`${isAdvance ? 'Confirm Renewal' : 'Confirm Recharge'}${plan ? ` · ${money(plan.price)}` : ''}`}
             kind="orange"
             onPress={confirm}
             loading={submitting}
@@ -133,7 +141,6 @@ export const OttRechargeModal = ({ visible, onClose, account, onConfirm }) => {
       <View style={styles.headerStrip}>
         <KV label="Current package" value={acc?.package_name ? `${acc.package_name} · ${acc.duration || ''}` : 'None yet'} />
         <KV label="Current expiry" value={acc?.expiration ? formatApiDate(acc.expiration) : 'Not active'} />
-        <KV label="Type" value={isAdvance ? 'Advance renewal (package still running)' : 'Recharge'} />
       </View>
       {loading ? (
         <View style={styles.loadingRow}>
@@ -144,11 +151,9 @@ export const OttRechargeModal = ({ visible, onClose, account, onConfirm }) => {
         <Note tone="error" text={error} />
       ) : (
         <>
-          {isAdvance ? <Note tone="info" text="The current package is still running, so only it can be renewed in advance. Other packages can be chosen after it expires." /> : null}
           <View style={styles.tableBox}>
             {wide ? table : <ScrollView horizontal contentContainerStyle={{ width: 560 }}>{table}</ScrollView>}
           </View>
-          <Note text="The wallet is debited when the recharge starts. If OTTAggre does not confirm it, the account shows Recheck." />
         </>
       )}
     </ModalShell>

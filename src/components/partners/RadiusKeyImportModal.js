@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, ScrollView, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from '../toast/toast';
 import { OneBssApi } from '../../services/oneBssApi';
 import { downloadCsv } from '../../utils/sampleCsv';
 import { pickFile } from '../iptv/IptvImportModal';

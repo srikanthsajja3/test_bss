@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, useWindowDimensions, Linking } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from '../components/toast/toast';
 import { COLORS } from '../constants/theme';
 import { OneBssApi } from '../services/oneBssApi';
 import { can } from '../services/staffAccess';

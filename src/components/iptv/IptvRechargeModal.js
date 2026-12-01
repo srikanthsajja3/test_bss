@@ -7,6 +7,7 @@ import { ModalShell, Btn, KV, Note, iptvLabel } from '../internet/shared';
 import { parseApiDate, formatApiDate } from '../CustomerAccountsOverview';
 import { FtaIncluded } from './FtaIncluded';
 import { pickFta, ownedChannels, overlapReason, selectedConflicts } from './packRules';
+import { confirmDialog } from '../confirm/confirmDialog';
 
 const IPTV = '#8b5cf6';
 const money = (v) => {
@@ -99,14 +100,14 @@ const PackList = ({ packs, mode, isSelected, onPress, disabled, emptyText, searc
 };
 
 /**
- * IPTV Recharge / Advance Renewal with a package set, shown as side-by-side tabs:
+ * IPTV Recharge / Renewal with a package set, shown as side-by-side tabs:
  *   DPO (default tab, exactly one) | A-la-carte (any) | Broadcasters (any)
  * Prices are the operator's mapped prices (from iptv_recharge_plans.php); the total is what
  * the wallet is debited. The STB's current packs are pre-selected.
  *
  * Props: visible, onClose, account (raw iptv_accounts[i]), onConfirm(subPlanIds) -> Promise<boolean>
  */
-export const IptvRechargeModal = ({ visible, onClose, account, onConfirm }) => {
+export const IptvRechargeModal = ({ visible, inline = false, onClose, account, onConfirm }) => {
   const { width } = useWindowDimensions();
   const wide = width >= 920;
   const compact = width < 520;
@@ -226,7 +227,7 @@ export const IptvRechargeModal = ({ visible, onClose, account, onConfirm }) => {
   // Same rule the backend uses: still active -> advance from current expiry, else from now
   const expiry = parseApiDate(stb?.expiration || account?.expriration || account?.expiration);
   const isAdvance = stb ? !!stb.is_active : !!(expiry && expiry.getTime() > Date.now());
-  // Advance renewal (STB still active) renews the CURRENT packs only — no changes allowed.
+  // Renewal (STB still active) renews the CURRENT packs only — no changes allowed.
   const locked = isAdvance;
   const start = period?.start ? parseApiDate(period.start) : isAdvance && expiry ? new Date(expiry) : new Date();
   const end = period?.end ? parseApiDate(period.end) : (() => {
@@ -253,6 +254,13 @@ export const IptvRechargeModal = ({ visible, onClose, account, onConfirm }) => {
   const needsInternetChoice = internetAccounts.length > 1 && !alignId;
   const confirm = async () => {
     if (!base || ftaMissing || hasConflict || hasPending || submitting || needsInternetChoice || periodLoading) return;
+    const ok0 = await confirmDialog({
+      title: isAdvance ? 'Renew this STB?' : 'Recharge this STB?',
+      description: 'The amount is debited from the wallet as soon as you continue.',
+      lines: [['STB', iptvLabel(account)], ['Packs', `${lines.length} pack${lines.length === 1 ? '' : 's'}`], ['Amount', money(total)]],
+      confirmLabel: isAdvance ? 'Yes, renew' : 'Yes, recharge',
+    });
+    if (!ok0) return;
     setSubmitting(true);
     try {
       const ok = await onConfirm(lines.map((p) => p.sub_plan_id), { internetId: alignId });
@@ -264,7 +272,7 @@ export const IptvRechargeModal = ({ visible, onClose, account, onConfirm }) => {
 
   if (!account) return null;
   const stbLabel = iptvLabel(account);
-  const title = isAdvance ? 'Advance Renewal' : 'Recharge';
+  const title = isAdvance ? 'Renewal' : 'Recharge';
 
   const tabBadge = (key) => {
     if (key === 'DPO') return String(basePacks.length);
@@ -390,10 +398,6 @@ export const IptvRechargeModal = ({ visible, onClose, account, onConfirm }) => {
             <Text style={[styles.billPrice, { fontSize: 16, fontWeight: '800' }]}>{money(total)}</Text>
             <View style={{ width: 13 }} />
           </View>
-          <Text style={styles.calcLine}>
-            {money(monthlyTotal)} / 30 days × {days} day{days > 1 ? 's' : ''}
-            {period?.mode === 'internet' && period?.internet ? ` (till internet ${period.internet.username} expires)` : ' (no active internet — standard 30 days)'}
-          </Text>
           <KV label="Period" value={`${isAdvance ? formatApiDate(toYmdHms(start)) : 'Today'} → ${formatApiDate(toYmdHms(end))}`} />
 
         </>
@@ -402,7 +406,7 @@ export const IptvRechargeModal = ({ visible, onClose, account, onConfirm }) => {
   );
 
   return (
-    <ModalShell
+    <ModalShell inline={inline}
       visible={visible}
       title={`${title} — ${stbLabel}`}
       icon={isAdvance ? 'fast-forward' : 'refresh-cw'}
@@ -414,7 +418,7 @@ export const IptvRechargeModal = ({ visible, onClose, account, onConfirm }) => {
         <>
           <Btn label="Cancel" kind="ghost" onPress={onClose} disabled={submitting} />
           <Btn
-            label={`${isAdvance ? 'Confirm Advance Renewal' : 'Confirm Recharge'}${base ? ` · ${money(total)}` : ''}`}
+            label={`${isAdvance ? 'Confirm Renewal' : 'Confirm Recharge'}${base ? ` · ${money(total)}` : ''}`}
             kind="orange"
             onPress={confirm}
             loading={submitting}
@@ -426,7 +430,6 @@ export const IptvRechargeModal = ({ visible, onClose, account, onConfirm }) => {
       <View style={styles.headerStrip}>
         {/* paid-till date when the STB is paid for longer than Pioneer shows, else Pioneer's expiry */}
         <KV label="Current expiry" value={stb?.expected_expiry ? formatApiDate(stb.expected_expiry) : expiry ? formatApiDate(stb?.expiration || account.expriration) : 'Not active'} />
-        <KV label="Type" value={isAdvance ? 'Advance renewal (STB still active)' : 'Recharge (STB expired / new)'} />
       </View>
 
       {/* several internet accounts: which one should the IPTV dates follow? */}
@@ -476,10 +479,6 @@ export const IptvRechargeModal = ({ visible, onClose, account, onConfirm }) => {
         ) : (
           <>
             <View style={{ marginTop: 12 }}>{summaryPanel}</View>
-            <Note
-              tone="info"
-              text={`Advance renewal keeps the current packs. The new period starts when the current one ends (${formatApiDate(stb?.expiration || account.expriration)}). To change packs, recharge after it expires.`}
-            />
           </>
         )
       ) : (
@@ -492,7 +491,6 @@ export const IptvRechargeModal = ({ visible, onClose, account, onConfirm }) => {
             {summaryPanel}
           </View>
           {hasConflict ? <Note tone="error" text="Some selected add-ons repeat channels the customer already gets (marked in red). Remove them to continue — Pioneer refuses such a renewal." /> : null}
-          <Note text="The wallet is debited when the recharge starts. If Pioneer does not confirm it, the account shows Recheck." />
         </>
       )}
     </ModalShell>

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, ScrollView, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from '../components/toast/toast';
 import { OneBssApi } from '../services/oneBssApi';
 import { can } from '../services/staffAccess';
 import { ModalShell, Btn, Note, Dropdown, sharedStyles } from '../components/internet/shared';
@@ -232,7 +232,7 @@ const StaffModal = ({ visible, staff, roles, onClose, onSaved }) => {
     if (!f.role_id) { toast.error('Choose a role (make one under Roles first)'); return; }
     if (!/^[A-Za-z0-9._@-]{4,50}$/.test(String(f.username).trim())) { toast.error('Username: 4–50 letters, digits, . _ @ -'); return; }
     if (userMsg && !userMsg.ok) { toast.error(userMsg.text); return; }
-    if (!isEdit && String(f.password).length < 6) { toast.error('Password: at least 6 characters'); return; }
+    // new staff: "pol_" + the username and the default password (set by the server)
     if (isEdit && f.password && String(f.password).length < 6) { toast.error('New password: at least 6 characters'); return; }
     setSaving(true);
     const body = { ...f, username: String(f.username).trim(), staff_name: String(f.staff_name).trim(), staff_phno: String(f.staff_phno).replace(/\D/g, '').slice(-10), ...(isEdit ? { id: staff.id } : {}) };
@@ -275,9 +275,19 @@ const StaffModal = ({ visible, staff, roles, onClose, onSaved }) => {
         </View>
         <View>
           <Text style={sharedStyles.label}>LOGIN USERNAME</Text>
+          {!isEdit ? (
+            <View style={{ flexDirection: 'row', alignItems: 'stretch' }}>
+              <Text style={s.prefix}>pol_</Text>
+              <TextInput style={[sharedStyles.input, { flex: 1, borderTopLeftRadius: 0, borderBottomLeftRadius: 0 }]} value={f.username} onChangeText={(v) => { set('username')(v.replace(/\s/g, '').replace(/^pol_/i, '')); setUserMsg(null); }} onBlur={checkUser} placeholder="e.g. ravi.counter" autoCapitalize="none" autoComplete="off" />
+            </View>
+          ) : (
           <TextInput style={sharedStyles.input} value={f.username} onChangeText={(v) => { set('username')(v.replace(/\s/g, '')); setUserMsg(null); }} onBlur={checkUser} placeholder="e.g. ravi.counter" autoCapitalize="none" autoComplete="off" />
+          )}
           {userMsg ? <Text style={{ fontSize: 11.5, marginTop: 4, fontWeight: '600', color: userMsg.ok ? '#059669' : '#dc2626' }}>{userMsg.ok ? '✓ ' : '✗ '}{userMsg.text}</Text> : null}
         </View>
+        {!isEdit ? (
+          <Text style={s.hint}>The login gets the default password. They can change it from the key button next to Log out.</Text>
+        ) : (
         <View>
           <Text style={sharedStyles.label}>{isEdit ? 'NEW PASSWORD (LEAVE EMPTY TO KEEP)' : 'PASSWORD'}</Text>
           <PasswordInput
@@ -287,6 +297,7 @@ const StaffModal = ({ visible, staff, roles, onClose, onSaved }) => {
           />
           {isEdit ? <Text style={s.hint}>The current password is never shown. Leave this empty to keep it.</Text> : null}
         </View>
+        )}
         <View style={{ flexDirection: 'row', gap: 8 }}>
           {['active', 'disabled'].map((st) => (
             <TouchableOpacity key={st} onPress={() => set('status')(st)} style={[s.pill, f.status === st && (st === 'active' ? s.pillOn : s.pillOff)]}>
@@ -547,6 +558,7 @@ const s = StyleSheet.create({
   pwInput: { flex: 1, minWidth: 0, height: '100%', fontSize: 13, color: '#0f172a', outlineStyle: 'none' },
   pwEye: { width: 40, height: '100%', alignItems: 'center', justifyContent: 'center' },
   hint: { fontSize: 11, color: '#64748b', marginTop: 4 },
+  prefix: { paddingHorizontal: 10, textAlignVertical: 'center', lineHeight: 40, backgroundColor: '#f1f5f9', color: '#0f766e', fontWeight: '800', fontSize: 13, borderWidth: 1, borderRightWidth: 0, borderColor: 'rgba(0,0,0,0.15)', borderTopLeftRadius: 8, borderBottomLeftRadius: 8 },
   topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' },
   tab: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#e2e8f0' },
   tabOn: { backgroundColor: '#ecfdf5', borderColor: '#a7f3d0' },
@@ -583,9 +595,11 @@ const s = StyleSheet.create({
   pillOff: { borderColor: '#fca5a5', backgroundColor: '#fef2f2' },
   pillText: { fontSize: 12.5, fontWeight: '700', color: '#94a3b8' },
   // matrix
-  matrix: { borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, overflow: 'hidden', marginTop: 10 },
+  // no overflow: hidden here — it would stop the header row from sticking
+  matrix: { borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, marginTop: 10 },
   row: { flexDirection: 'row', alignItems: 'center', minHeight: 36, borderBottomWidth: 1, borderBottomColor: '#f1f5f9', paddingHorizontal: 8 },
-  headRow: { backgroundColor: '#f8fafc', minHeight: 50 },
+  // the column header (All / View / Add / Edit / Delete / Allow) stays at the top while the list scrolls
+  headRow: { backgroundColor: '#eef2f7', minHeight: 50, position: 'sticky', top: 0, zIndex: 5, borderTopLeftRadius: 10, borderTopRightRadius: 10, borderBottomColor: '#e2e8f0', boxShadow: '0px 2px 4px rgba(15,23,42,0.06)' },
   modRow: { backgroundColor: '#f8fafc' },
   modCell: { flex: 1, minWidth: 140, paddingVertical: 7 },
   headText: { fontSize: 11, fontWeight: '800', color: '#334155', letterSpacing: 0.4 },

@@ -98,6 +98,7 @@ export const LoginModal = ({ visible, onClose, onLoginSuccess }) => {
         username: u,
         role: role,
         partner_name: decoded?.partner_name || serverUser.partner_name || (role === 'operator' ? 'Operator' : 'Super Admin'),
+        company_name: decoded?.company_name || serverUser.company_name || '',
         partner_id: partnerId,
         token: token,
       });

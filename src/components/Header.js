@@ -5,6 +5,7 @@ import { COLORS, GLASS_STYLE } from '../constants/theme';
 import { OneBssApi, getSwitchBackTargets, switchBackToLevel, switchSession } from '../services/oneBssApi';
 import { can, tabAllowed } from '../services/staffAccess';
 import { GlobalSearch } from './GlobalSearch';
+import { NotificationBell } from './NotificationBell';
 
 export const Header = ({
   title,
@@ -113,6 +114,9 @@ export const Header = ({
           <TouchableOpacity style={[styles.searchIconBtn, searchOpen && styles.searchIconBtnOn]} onPress={() => setSearchOpen((v) => !v)} accessibilityLabel="Search customers">
             <Feather name="search" size={18} color={searchOpen ? '#0f766e' : COLORS.textMain} />
           </TouchableOpacity>
+        ) : null}
+        {user && !user.is_impersonation ? (
+          <NotificationBell isMobile={isMobile} onOpenPartners={onNavigateToPartners ? () => onNavigateToPartners('') : null} />
         ) : null}
         {switchTargets.length > 0 && (
           <TouchableOpacity

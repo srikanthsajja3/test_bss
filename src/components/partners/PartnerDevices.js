@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, TouchableOpacity, useWindowDimensions } from 'react-native';
-import { toast } from 'react-toastify';
+import { toast } from '../toast/toast';
 import { Feather } from '@expo/vector-icons';
 import { OneBssApi } from '../../services/oneBssApi';
 

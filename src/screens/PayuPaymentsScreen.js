@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from '../components/toast/toast';
 import { COLORS } from '../constants/theme';
 import { OneBssApi } from '../services/oneBssApi';
 import { parseApiDate, formatApiDate } from '../components/CustomerAccountsOverview';
 import { ProviderWalletSyncPanel } from '../components/ProviderWalletSyncPanel';
+import { can } from '../services/staffAccess';
 
 /**
  * Super admin › Online Payments: every operator wallet top-up made through Razorpay or PayU
@@ -35,16 +36,28 @@ const FILTERS = [
 const fmt = (d) => (parseApiDate(d) ? formatApiDate(d) : '—');
 const money = (v) => `₹${Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-export const PayuPaymentsScreen = ({ refreshSignal }) => {
+export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
+  // staff: only the tabs their role allows (Staff & Roles › Online Payments: Razorpay, PayU, HDFC,
+  // Provider Wallet Sync — one switch each). The page opens on the first tab they can use.
+  const allowed = {
+    razorpay: !user || can(user, 'payments.razorpay', 'view'),
+    payu: !user || can(user, 'payments.payu', 'view'),
+    hdfc: !user || can(user, 'payments.hdfc', 'view'),
+    sync: !user || can(user, 'partners.provider_sync', 'view'),
+  };
+  const canSync = allowed.sync;
   // 'razorpay' | 'payu' | 'hdfc' | 'sync' (provider wallet transfers; #payu_payments?view=sync opens it)
   const [gateway, setGateway] = useState(() => {
     try {
-      if (typeof window !== 'undefined' && /[?&]view=sync/.test(window.location?.hash || '')) return 'sync';
+      if (allowed.sync && typeof window !== 'undefined' && /[?&]view=sync/.test(window.location?.hash || '')) return 'sync';
     } catch (e) {}
-    return 'razorpay';
+    return ['razorpay', 'payu', 'hdfc', 'sync'].find((g) => allowed[g]) || 'razorpay';
   });
+  const canPay = gateway !== 'sync' && allowed[gateway];
+  // re-check needs "edit" on that gateway
+  const canEdit = !user || (gateway !== 'sync' && can(user, `payments.${gateway}`, 'edit'));
   const [syncOpen, setSyncOpen] = useState(0);
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
@@ -56,7 +69,7 @@ export const PayuPaymentsScreen = ({ refreshSignal }) => {
   const [busy, setBusy] = useState(null);
 
   const load = useCallback(async () => {
-    if (gateway === 'sync') return;
+    if (gateway === 'sync' || !canPay) return;
     setLoading(true);
     const res = gateway === 'razorpay'
       ? await OneBssApi.razorpayPayments({ status: filter, q: query, page, limit: 50 })
@@ -77,6 +90,7 @@ export const PayuPaymentsScreen = ({ refreshSignal }) => {
   }, [load, refreshSignal]);
 
   useEffect(() => {
+    if (!canSync) return;
     (async () => {
       const r = await OneBssApi.getProviderWalletSync({ status: 'open', limit: 5 });
       if (r.ok) setSyncOpen(r.data?.counts?.open || 0);
@@ -123,6 +137,7 @@ export const PayuPaymentsScreen = ({ refreshSignal }) => {
       <ScrollView contentContainerStyle={{ padding: isMobile ? 12 : 24, gap: 14 }}>
         {/* Gateway Switcher */}
         <View style={s.gwBar}>
+          {allowed.razorpay ? (
           <TouchableOpacity
             style={[s.gwTab, gateway === 'razorpay' && s.gwTabRzpActive]}
             onPress={() => { setGateway('razorpay'); setPage(1); setData(null); }}
@@ -133,6 +148,8 @@ export const PayuPaymentsScreen = ({ refreshSignal }) => {
             </Text>
             {gateway === 'razorpay' ? <View style={[s.gwDot, { backgroundColor: BLUE }]} /> : null}
           </TouchableOpacity>
+          ) : null}
+          {allowed.payu ? (
           <TouchableOpacity
             style={[s.gwTab, gateway === 'payu' && s.gwTabPayuActive]}
             onPress={() => { setGateway('payu'); setPage(1); setData(null); }}
@@ -143,6 +160,8 @@ export const PayuPaymentsScreen = ({ refreshSignal }) => {
             </Text>
             {gateway === 'payu' ? <View style={[s.gwDot, { backgroundColor: GREEN }]} /> : null}
           </TouchableOpacity>
+          ) : null}
+          {allowed.hdfc ? (
           <TouchableOpacity
             style={[s.gwTab, gateway === 'hdfc' && s.gwTabHdfcActive]}
             onPress={() => { setGateway('hdfc'); setPage(1); setData(null); }}
@@ -153,6 +172,8 @@ export const PayuPaymentsScreen = ({ refreshSignal }) => {
             </Text>
             {gateway === 'hdfc' ? <View style={[s.gwDot, { backgroundColor: '#1d4ed8' }]} /> : null}
           </TouchableOpacity>
+          ) : null}
+          {canSync ? (
           <TouchableOpacity
             style={[s.gwTab, gateway === 'sync' && s.gwTabSetActive]}
             onPress={() => { setGateway('sync'); setPage(1); setData(null); }}
@@ -165,6 +186,7 @@ export const PayuPaymentsScreen = ({ refreshSignal }) => {
               <View style={s.badge}><Text style={s.badgeText}>{syncOpen}</Text></View>
             ) : null}
           </TouchableOpacity>
+          ) : null}
         </View>
 
         {gateway === 'sync' ? (
@@ -267,7 +289,7 @@ export const PayuPaymentsScreen = ({ refreshSignal }) => {
                         {p.status !== 'success' && !p.error_message ? <Text style={s.sub}>{p.checks ? `Checked ${p.checks}× · last ${fmt(p.last_checked_at)}` : 'Not checked yet'}</Text> : null}
                       </View>
                       <View style={{ width: 70, alignItems: 'flex-end' }}>
-                        {p.status !== 'success' ? (
+                        {p.status !== 'success' && canEdit ? (
                           <TouchableOpacity style={[s.iconBtn, { borderColor: gateway === 'razorpay' ? '#bae6fd' : '#a7f3d0' }]} onPress={() => recheck(p)} disabled={busy === p.txnid} title={`Recheck with ${gateway === 'razorpay' ? 'Razorpay' : gateway === 'hdfc' ? 'HDFC' : 'PayU'}`} accessibilityLabel="Recheck">
                             {busy === p.txnid ? <ActivityIndicator size="small" color={gwThemeColor} /> : <Feather name="refresh-cw" size={14} color={gwThemeColor} />}
                           </TouchableOpacity>

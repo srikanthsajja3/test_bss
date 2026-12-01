@@ -5,7 +5,7 @@
 // Also: useListLayout(user) — the person's choice of "cards" or "table" for these lists, remembered
 // in this browser per login. The very first time it is "table" (list).
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Pressable, Platform, Animated, Easing } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Pressable, Platform, Animated, Easing, Image } from 'react-native';
 import { Feather, FontAwesome } from '@expo/vector-icons';
 
 const web = Platform.OS === 'web';
@@ -45,13 +45,13 @@ export const LayoutSwitch = ({ value, onChange, compact }) => (
 );
 
 // ---- grid -----------------------------------------------------------------------------------
-// Lays children out in equal columns that fit the available width (min ~330px a card).
-export const CardGrid = ({ children, minWidth = 330, gap = 12 }) => {
+// Lays children out in equal columns that fill the whole width (min ~320px a card, up to 6 columns).
+export const CardGrid = ({ children, minWidth = 320, gap = 12 }) => {
   const [w, setW] = useState(0);
-  const cols = w ? Math.max(1, Math.min(4, Math.floor((w + gap) / (minWidth + gap)))) : 1;
-  const cw = w ? (w - gap * (cols - 1)) / cols : '100%';
+  const cols = w ? Math.max(1, Math.min(6, Math.floor((w + gap) / (minWidth + gap)))) : 1;
+  const cw = w ? Math.floor((w - gap * (cols - 1)) / cols) - 0.5 : '100%';
   return (
-    <View onLayout={(e) => setW(e.nativeEvent.layout.width)} style={{ flexDirection: 'row', flexWrap: 'wrap', gap }}>
+    <View onLayout={(e) => setW(e.nativeEvent.layout.width)} style={{ width: '100%', alignSelf: 'stretch', flexDirection: 'row', flexWrap: 'wrap', gap }}>
       {React.Children.toArray(children).map((c, i) => <View key={c.key || i} style={{ width: cw }}>{c}</View>)}
     </View>
   );
@@ -87,7 +87,7 @@ const TAG = {
   muted: { bg: '#f1f5f9', fg: '#475569' },
 };
 
-const Cell = ({ label, value, sub, tag, onPress, onCopy, valueColor, full }) => {
+const Cell = ({ label, value, sub, tag, onPress, onCopy, valueColor, full, extra }) => {
   const body = (
     <>
       <Text style={s.cellLabel}>{label}</Text>
@@ -109,6 +109,7 @@ const Cell = ({ label, value, sub, tag, onPress, onCopy, valueColor, full }) => 
           ) : null}
         </View>
       ) : null}
+      {extra ? <View style={{ marginTop: 5, flexDirection: 'row' }}>{extra}</View> : null}
     </>
   );
   return onPress ? (
@@ -130,11 +131,37 @@ const Cell = ({ label, value, sub, tag, onPress, onCopy, valueColor, full }) => 
  *   actions: [{ icon, label, onPress, color, brand }]  (icon buttons; label is the tooltip)
  *   openLabel
  */
+/**
+ * Round avatar: the customer's photo when there is one (and it loads), else the first letter
+ * of the name. Used by the list cards and the search suggestions.
+ */
+export const PersonAvatar = ({ photo, name, accent = '#10b981', size = 36, children }) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [photo]);
+  const initial = String(name || '?').trim().charAt(0).toUpperCase() || '?';
+  const box = { width: size, height: size, borderRadius: size / 2 };
+  return (
+    <View style={[s.avatar, box, { backgroundColor: `${accent}1a` }]}>
+      {photo && !failed ? (
+        web ? (
+          // portrait ID photos: keep the top (the face) instead of cropping the middle
+          <img src={photo} alt="" onError={() => setFailed(true)}
+            style={{ width: size, height: size, borderRadius: size / 2, objectFit: 'cover', objectPosition: 'center top', border: `1px solid ${accent}55`, boxSizing: 'border-box', display: 'block' }} />
+        ) : (
+          <Image source={{ uri: photo }} style={[box, { borderWidth: 1, borderColor: `${accent}55` }]} resizeMode="cover" onError={() => setFailed(true)} />
+        )
+      ) : (
+        <Text style={[s.avatarText, { color: accent, fontSize: Math.round(size * 0.4) }]}>{initial}</Text>
+      )}
+      {children}
+    </View>
+  );
+};
+
 export const SubscriberCard = ({
   title, titleColor = '#0f172a', strike, subtitle, accent = '#10b981', online, status,
-  selected, onSelect, onOpen, cells = [], badge, actions = [], openLabel = 'Open',
+  selected, onSelect, onOpen, cells = [], badge, actions = [], openLabel = 'Open', photo = null,
 }) => {
-  const initial = String(subtitle || title || '?').trim().charAt(0).toUpperCase() || '?';
   return (
     <View style={[s.card, selected && s.cardSel]}>
       {/* header */}
@@ -145,10 +172,9 @@ export const SubscriberCard = ({
           </TouchableOpacity>
         ) : null}
         <Pressable onPress={onOpen} style={({ hovered }) => [s.who, hovered && web && { opacity: 0.85 }]}>
-          <View style={[s.avatar, { backgroundColor: `${accent}1a` }]}>
-            <Text style={[s.avatarText, { color: accent }]}>{initial}</Text>
+          <PersonAvatar photo={photo} name={subtitle || title} accent={accent}>
             {online !== undefined && online !== null ? <OnlineDot online={!!online} /> : null}
-          </View>
+          </PersonAvatar>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={[s.title, { color: titleColor }, strike && s.strike]} numberOfLines={1}>{title}</Text>
             <Text style={s.subtitle} numberOfLines={1}>{subtitle || '—'}</Text>
@@ -169,12 +195,13 @@ export const SubscriberCard = ({
 
       {/* footer */}
       <View style={s.foot}>
-        <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center' }}>{badge}</View>
+        {badge ? <View style={{ flexDirection: 'row', alignItems: 'center' }}>{badge}</View> : null}
         {actions.filter(Boolean).map((a) => (
           <TouchableOpacity key={a.label} onPress={a.onPress} style={s.iconBtn} accessibilityLabel={a.label} title={a.label}>
             {a.brand ? <FontAwesome name={a.icon} size={14} color={a.color || '#475569'} /> : <Feather name={a.icon} size={14} color={a.color || '#475569'} />}
           </TouchableOpacity>
         ))}
+        <View style={{ flex: 1 }} />
         <TouchableOpacity onPress={onOpen} style={s.openBtn} accessibilityLabel={openLabel}>
           <Text style={s.openText}>{openLabel}</Text>
           <Feather name="arrow-right" size={13} color="#ffffff" />
@@ -204,8 +231,9 @@ const s = StyleSheet.create({
   switchText: { fontSize: 12, fontWeight: '600', color: '#64748b' },
   switchTextOn: { color: '#0f172a' },
 
-  card: { backgroundColor: '#ffffff', borderRadius: 12, borderWidth: 1, borderColor: '#e2e8f0', ...(web ? { boxShadow: '0 1px 2px rgba(15,23,42,0.05)' } : null) },
-  cardSel: { borderColor: '#93c5fd', backgroundColor: '#f8fbff' },
+  // a clearly visible edge so each card stands apart on the grey page
+  card: { backgroundColor: '#ffffff', borderRadius: 12, borderWidth: 1, borderColor: '#94a3b8', ...(web ? { boxShadow: '0 1px 3px rgba(15,23,42,0.10)' } : null) },
+  cardSel: { borderColor: '#2563eb', borderWidth: 1.5, backgroundColor: '#f8fbff' },
   head: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 10 },
   who: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10, ...(web ? { cursor: 'pointer' } : null) },
   avatar: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
@@ -232,10 +260,10 @@ const s = StyleSheet.create({
   tag: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4 },
   tagText: { fontSize: 10.5, fontWeight: '700' },
 
-  foot: { flexDirection: 'row', alignItems: 'center', gap: 6, borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingHorizontal: 12, paddingVertical: 9 },
-  iconBtn: { width: 30, height: 30, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0', alignItems: 'center', justifyContent: 'center', backgroundColor: '#ffffff' },
-  openBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 30, paddingHorizontal: 12, borderRadius: 8, backgroundColor: '#0f766e' },
+  foot: { flexDirection: 'row', alignItems: 'center', gap: 8, borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingHorizontal: 12, paddingVertical: 9 },
+  iconBtn: { width: 32, height: 32, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0', alignItems: 'center', justifyContent: 'center', backgroundColor: '#ffffff' },
+  openBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 32, paddingHorizontal: 12, borderRadius: 8, backgroundColor: '#0f766e' },
   openText: { fontSize: 12, fontWeight: '700', color: '#ffffff' },
-  vb: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, height: 24, borderRadius: 6 },
+  vb: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, height: 22, borderRadius: 6 },
   vbText: { fontSize: 11, fontWeight: '700' },
 });

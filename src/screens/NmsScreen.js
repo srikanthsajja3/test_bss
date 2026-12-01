@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, Platform, useWindowDimensions } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from '../components/toast/toast';
 import { OneBssApi } from '../services/oneBssApi';
 import { can } from '../services/staffAccess';
 import { ModalShell, Btn, Note } from '../components/internet/shared';
@@ -380,14 +380,69 @@ const devName = (d) => pick(d, 'device_name', 'name') || pick(d, 'device_ip', 'h
 // "D-Link" / "DLINK", "Huawei" / "HUAWEI" are one vendor
 const vendorKey = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '') || 'other';
 
-const DeviceForm = ({ visible, device, onClose, onSaved, operators }) => {
+// Searchable list of OneBSS operators: company, name, #id or mobile. The list opens under the box.
+const OperatorPicker = ({ operators, value, onChange }) => {
+  const [q, setQ] = useState('');
+  const [open, setOpen] = useState(false);
+  const sel = operators.find((o) => String(o.partner_id) === String(value));
+  const t = q.trim().toLowerCase();
+  const list = operators.filter((o) => !t || [o.company_name, o.partner_name, o.partner_username, o.account_username, o.partner_mobile, o.partner_id]
+    .some((v) => String(v || '').toLowerCase().includes(t))).slice(0, 60);
+  const label = (o) => o.company_name || o.partner_name || `#${o.partner_id}`;
+  return (
+    <View>
+      {sel && !open ? (
+        <View style={s.opSel}>
+          <View style={s.opAvatar}><Text style={s.opAvatarText}>{label(sel).charAt(0).toUpperCase()}</Text></View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={s.tdStrong} numberOfLines={1}>{label(sel)}</Text>
+            <Text style={s.muted} numberOfLines={1}>#{sel.partner_id}{sel.company_name && sel.partner_name ? ` · ${sel.partner_name}` : ''}{sel.partner_mobile ? ` · ${String(sel.partner_mobile).slice(-10)}` : ''}</Text>
+          </View>
+          <TouchableOpacity onPress={() => { setOpen(true); setQ(''); }} style={s.opBtn}><Text style={s.opBtnText}>Change</Text></TouchableOpacity>
+          <TouchableOpacity onPress={() => onChange('')} style={s.opBtn} accessibilityLabel="Remove operator"><Feather name="x" size={14} color="#64748b" /></TouchableOpacity>
+        </View>
+      ) : (
+        <View style={s.opBox}>
+          <View style={s.opSearch}>
+            <Feather name="search" size={14} color="#94a3b8" />
+            <TextInput value={q} onChangeText={(v) => { setQ(v); setOpen(true); }} onFocus={() => setOpen(true)} placeholder="Search operator — company, name, #id or mobile" placeholderTextColor="#94a3b8"
+              style={[s.input, { flex: 1, borderWidth: 0, paddingHorizontal: 0, height: 34 }]} autoCapitalize="none" />
+            {sel ? <TouchableOpacity onPress={() => setOpen(false)}><Text style={s.opBtnText}>Cancel</Text></TouchableOpacity> : null}
+          </View>
+          {open ? (
+            <ScrollView style={{ maxHeight: 240 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+              {!operators.length ? <Text style={[s.muted, { padding: 10 }]}>Loading operators…</Text> : null}
+              {operators.length && !list.length ? <Text style={[s.muted, { padding: 10 }]}>No operator matches “{q}”.</Text> : null}
+              {list.map((o) => (
+                <TouchableOpacity key={o.partner_id} style={[s.opRow, String(o.partner_id) === String(value) && { backgroundColor: '#eef2ff' }]}
+                  onPress={() => { onChange(String(o.partner_id)); setOpen(false); setQ(''); }}>
+                  <Text style={[s.td, { fontWeight: '700' }]} numberOfLines={1}>{label(o)}<Text style={s.muted}>{`  #${o.partner_id}`}</Text></Text>
+                  <Text style={s.muted} numberOfLines={1}>{[o.company_name ? o.partner_name : null, o.partner_mobile ? String(o.partner_mobile).slice(-10) : null].filter(Boolean).join(' · ') || ' '}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          ) : null}
+        </View>
+      )}
+    </View>
+  );
+};
+
+// Add / edit device — one form, two sections, each with its own staff switch (super admin: both):
+//   Device details  — nms.devices add (new) / edit  -> op=device_save
+//   Assign operator — nms.assign                    -> op=device_assign (PATCH /api/v1/devices/{id})
+// only='assign': the list's "Assign / Change operator" button opens just the operator section.
+const DeviceForm = ({ visible, device, onClose, onSaved, operators, user, only }) => {
   const call = useNms();
   const editing = !!device;
+  const canDetails = only !== 'assign' && (editing ? can(user, 'nms.devices', 'edit') : can(user, 'nms.devices', 'add'));
+  const canAssign = can(user, 'nms.assign');
+  const parts = [canDetails, canAssign].filter(Boolean);
   // the NMS device models: only these work, so vendor -> model are picked from them
   const [models, setModels] = useState(null); // null = loading, false = could not load
   const [vendor, setVendor] = useState('');
   useEffect(() => {
-    if (!visible) return undefined;
+    if (!visible || !canDetails) return undefined;
     let live = true;
     setModels(null);
     call('models', {}, { quiet: true }).then((r) => { if (live) setModels(r && Array.isArray(r.models) ? r.models : false); });
@@ -439,15 +494,36 @@ const DeviceForm = ({ visible, device, onClose, onSaved, operators }) => {
     setF((x) => ({ ...x, model: name, pons: x.pons || (m && m.uses_pon ? m.pons : '') }));
   };
 
+  const opBefore = editing ? String(pick(device, 'operator_id') || '') : '';
+  const opChanged = String(f.operator_id || '') !== opBefore
+    || (editing && f.operator_id && (f.operator_name !== (pick(device, 'operator_name') || '') || f.operator_phone !== (pick(device, 'operator_phone') || '')));
   const save = async () => {
-    if (Array.isArray(models) && !chosen) {
+    if (canDetails && Array.isArray(models) && !chosen) {
       toast.error('Choose the vendor and model — only the NMS models can read a device.');
       return;
     }
     setBusy(true);
-    const r = await call('device_save', { id: editing ? devId(device) : undefined, device: f }, { post: true });
+    let id = editing ? devId(device) : null;
+    const done = [];
+    if (canDetails) {
+      const { operator_id, operator_name, operator_phone, ...details } = f; // the operator goes through device_assign
+      const r = await call('device_save', { id: id || undefined, device: details }, { post: true });
+      if (!r) { setBusy(false); return; }
+      done.push(r.message);
+      if (!id) id = devId(r.device || {});
+    }
+    if (canAssign && opChanged) {
+      if (!id) {
+        toast.warn('Device added — open it and use "Assign operator" to set its operator.');
+      } else {
+        const r2 = await call('device_assign', { id, operator_id: f.operator_id || '', operator_name: f.operator_name || '', operator_phone: f.operator_phone || '' }, { post: true });
+        if (r2) done.push(r2.message);
+        else if (!canDetails) { setBusy(false); return; }
+      }
+    }
     setBusy(false);
-    if (r) { toast.success(r.message); onSaved(); }
+    if (done.length) toast.success(done.join(' '));
+    onSaved();
   };
   const field = (k, label, opts = {}) => (
     <View style={[s.field, opts.half && s.half]}>
@@ -470,9 +546,11 @@ const DeviceForm = ({ visible, device, onClose, onSaved, operators }) => {
     setF((x) => ({ ...x, operator_id: op ? String(op.partner_id) : '', operator_name: op ? (op.company_name || op.partner_name) : '', operator_phone: op ? String(op.partner_mobile || '').slice(-10) : '' }));
   };
   return (
-    <ModalShell visible={visible} title={editing ? `Edit ${devName(device)}` : 'Add device to the NMS'} icon="cpu" iconColor={ACCENT} onClose={() => !busy && onClose()} busy={busy} maxWidth={760}
-      footer={<><Btn label="Cancel" kind="ghost" onPress={onClose} disabled={busy} /><Btn label={editing ? 'Save' : 'Add device'} icon="check" onPress={save} loading={busy} /></>}>
-      <ScrollView style={{ maxHeight: isWeb ? '65vh' : 520 }}>
+    <ModalShell visible={visible} title={editing ? (canDetails ? `Edit ${devName(device)}` : `${pick(device, 'operator_id') ? 'Change' : 'Assign'} operator · ${devName(device)}`) : 'Add device to the NMS'} icon={canDetails ? 'cpu' : 'user-check'} iconColor={ACCENT} onClose={() => !busy && onClose()} busy={busy} maxWidth={760}
+      footer={<><Btn label="Cancel" kind="ghost" onPress={onClose} disabled={busy} /><Btn label={editing ? 'Save' : 'Add device'} icon="check" onPress={save} loading={busy} disabled={!parts.length} /></>}>
+      {!parts.length ? <Note tone="error" text="Your staff role cannot change devices or assign operators." /> : null}
+      <ScrollView style={{ maxHeight: isWeb ? '62vh' : 500 }} keyboardShouldPersistTaps="handled">
+        {canDetails ? (<>
         <Text style={s.section}>DEVICE</Text>
         <View style={s.formRow}>
           <View style={[s.field, s.half]}>
@@ -522,16 +600,6 @@ const DeviceForm = ({ visible, device, onClose, onSaved, operators }) => {
           {field('enable_password', 'Enable password', { half: true, secret: true, ph: editing ? 'leave empty to keep' : '' })}
           {field('web_url', 'Web page', { half: true, ph: '8081 or 192.168.10.2:80', hint: 'As the NMS server reaches it' })}
         </View>
-        <Text style={s.section}>OPERATOR</Text>
-        <View style={s.formRow}>
-          <View style={[s.field]}>
-            <Text style={s.label}>OneBSS operator</Text>
-            {Select({ value: f.operator_id, onChange: pickOperator, options: operators.map((o) => [String(o.partner_id), `${o.company_name || o.partner_name} · #${o.partner_id}${o.partner_mobile ? ` · ${String(o.partner_mobile).slice(-10)}` : ''}`]), width: '100%', placeholder: '— none —' })}
-            <Text style={s.hint}>Fills the operator id, name and phone the NMS stores (operators see their devices by this phone).</Text>
-          </View>
-          {field('operator_phone', 'Operator phone', { half: true, numeric: true })}
-          {field('operator_name', 'Operator name', { half: true })}
-        </View>
         <Text style={s.section}>SYNC</Text>
         <View style={s.formRow}>
           {field('sync_every_min', 'Sync every (min)', { half: true, numeric: true, hint: '0 = off' })}
@@ -542,6 +610,21 @@ const DeviceForm = ({ visible, device, onClose, onSaved, operators }) => {
           {check('auto_sync', 'Auto sync')}
           {!editing ? check('sync_now', 'Read the device right after adding') : null}
         </View>
+        </>) : null}
+        {canAssign ? (
+          <View style={{ gap: 6 }}>
+            <Text style={s.section}>ASSIGN OPERATOR</Text>
+            <Text style={s.label}>OneBSS operator</Text>
+            <OperatorPicker operators={operators} value={f.operator_id} onChange={pickOperator} />
+            <Text style={s.hint}>The NMS stores the operator's id, name and phone — operators see their devices by this phone. Saved with the NMS update (PATCH).</Text>
+            {f.operator_id ? (
+              <View style={[s.formRow, { marginTop: 6 }]}>
+                {field('operator_name', 'Operator name (as stored in the NMS)', { half: true })}
+                {field('operator_phone', 'Operator phone', { half: true, numeric: true })}
+              </View>
+            ) : (editing && opBefore ? <Note tone="warn" text="Saving now takes this device off its operator." /> : null)}
+          </View>
+        ) : null}
       </ScrollView>
     </ModalShell>
   );
@@ -592,8 +675,10 @@ const DevicePage = ({ user, device, onClose, onEdit, onChanged, isMobile }) => {
   };
 
   const d = info || device;
-  const tabs = [['info', 'Info'], ['ports', 'Ports'], ...(isOlt ? [['onus', 'ONUs']] : []), ['macs', 'MAC table'],
-  ];
+  // a role that only assigns operators sees the device info, not its ports / ONUs / MACs
+  const tabs = can(user, 'nms.devices', 'view')
+    ? [['info', 'Info'], ['ports', 'Ports'], ...(isOlt ? [['onus', 'ONUs']] : []), ['macs', 'MAC table']]
+    : [['info', 'Info']];
   const canEditDev = can(user, 'nms.devices', 'edit');
 
   return (
@@ -619,6 +704,7 @@ const DevicePage = ({ user, device, onClose, onEdit, onChanged, isMobile }) => {
           {can(user, 'nms.terminal') ? <Btn label="Terminal" icon="terminal" kind="ghost" onPress={() => openLink('terminal')} loading={busy === 'terminal'} /> : null}
           {can(user, 'nms.terminal') && pick(d, 'web_available', 'web_url') ? <Btn label="Web page" icon="external-link" kind="ghost" onPress={() => openLink('web')} loading={busy === 'web'} /> : null}
           {canEditDev ? <Btn label="Edit" icon="edit-2" kind="ghost" onPress={() => onEdit(d)} /> : null}
+          {!canEditDev && can(user, 'nms.assign') ? <Btn label="Assign operator" icon="user-check" kind="ghost" onPress={() => onEdit(d)} /> : null}
         </View>
         {pick(d, 'last_error', 'status_reason') ? <Note tone="error" text={String(pick(d, 'last_error', 'status_reason'))} /> : null}
       </View>
@@ -763,13 +849,33 @@ const descSubmit = (op, params) => async (text, onDevice) => {
 
 const Devices = ({ user, isMobile }) => {
   const call = useNms();
-  const [f, setF] = useState({ q: '', type: '', status: '', model: '', location: '', sort: 'type' });
+  // device type tabs at the top (OLTs first); '' = all types
+  const [f, setF] = useState({ q: '', type: 'olt', status: '', model: '', location: '', sort: 'name' });
   const [qText, setQText] = useState('');
   const [page, setPage] = useState(0);
   const [data, setData] = useState(null);
   const [facets, setFacets] = useState(null);
   const [open, setOpen] = useState(null);
   const [form, setForm] = useState(null); // null | 'new' | device
+  const [formOnly, setFormOnly] = useState(''); // 'assign' = only the operator section
+  const [linkBusy, setLinkBusy] = useState('');
+  const openForm = (d, onlyPart = '') => { setFormOnly(onlyPart); setForm(d); };
+  // terminal / web page of a device (a tab is opened first so the browser does not block it)
+  const openDevLink = async (d, kind) => {
+    const did = devId(d);
+    const win = isWeb ? window.open('', '_blank') : null;
+    setLinkBusy(`${kind}${did}`);
+    const res = kind === 'terminal' ? await OneBssApi.getNmsDeviceTerminal(did) : await OneBssApi.getNmsDeviceWebUrl(did);
+    setLinkBusy('');
+    const url = res?.data?.url || res?.data?.terminal_url || res?.data?.web_url;
+    if (url && win) { win.opener = null; win.location.href = url; } else {
+      if (win) win.close();
+      toast.error(res?.data?.message || 'Could not open the link');
+    }
+  };
+  const canTerm = can(user, 'nms.terminal');
+  const canEdit = can(user, 'nms.devices', 'edit');
+  const canAssignOp = can(user, 'nms.assign');
   const [operators, setOperators] = useState([]);
   const PAGE = 50;
   useEffect(() => { const t = setTimeout(() => setF((x) => ({ ...x, q: qText.trim() })), 400); return () => clearTimeout(t); }, [qText]);
@@ -782,7 +888,7 @@ const Devices = ({ user, isMobile }) => {
   useEffect(() => { load(); }, [load]);
   useEffect(() => { (async () => { const r = await call('facets', {}, { quiet: true }); if (r) setFacets(r.facets || {}); })(); }, [call]);
   useEffect(() => {
-    if (!can(user, 'nms.devices', 'add') && !can(user, 'nms.devices', 'edit')) return;
+    if (!can(user, 'nms.assign')) return; // only the Assign operator part uses the list
     (async () => {
       const res = await OneBssApi.getPartners('operator', '', 'all');
       const list = res?.ok ? res.data : [];
@@ -796,29 +902,49 @@ const Devices = ({ user, isMobile }) => {
     return v.map((x) => (typeof x === 'object' ? [String(pick(x, 'value', 'name', k) ?? ''), `${pick(x, 'name', 'value', k)}${x.count != null ? ` (${x.count})` : ''}`] : [String(x), String(x)])).filter((x) => x[0]);
   };
   const statusCounts = facets && (facets.status || facets.statuses || facets.by_status);
+  // device count per type, when the NMS facets give it
+  const typeCount = (t) => {
+    const v = facets && (facets.type || facets.types || facets.device_type || facets.device_types);
+    if (!v) return null;
+    if (!t) return Array.isArray(v) ? v.reduce((a, x) => a + (Number(typeof x === 'object' ? x.count : 0) || 0), 0) : Object.values(v).reduce((a, x) => a + (Number(x) || 0), 0);
+    if (Array.isArray(v)) { const x = v.find((y) => String(typeof y === 'object' ? pick(y, 'value', 'name', 'type') : y).toLowerCase() === t); return x && typeof x === 'object' ? Number(x.count) || 0 : null; }
+    return v[t] != null ? Number(v[t]) || 0 : null;
+  };
   const total = data?.total || 0;
   const pages = Math.max(1, Math.ceil(total / PAGE));
 
-  const formEl = <DeviceForm visible={!!form} device={form && form !== 'new' ? form : null} operators={operators} onClose={() => setForm(null)} onSaved={() => { setForm(null); load(); }} />;
+  const formEl = <DeviceForm user={user} only={formOnly} visible={!!form} device={form && form !== 'new' ? form : null} operators={operators} onClose={() => setForm(null)} onSaved={() => { setForm(null); load(); }} />;
   if (open) {
     return (
       <>
-        <DevicePage user={user} device={open} isMobile={isMobile} onClose={() => setOpen(null)} onEdit={(d) => setForm(d)} onChanged={load} />
+        <DevicePage user={user} device={open} isMobile={isMobile} onClose={() => setOpen(null)} onEdit={(d) => openForm(d, can(user, 'nms.devices', 'edit') ? '' : 'assign')} onChanged={load} />
         {formEl}
       </>
     );
   }
   return (
     <View style={{ gap: 12 }}>
+      <ScrollTabs style={s.typeTabs}>
+        {[['olt', 'OLTs', 'cpu'], ['switch', 'Switches', 'server'], ['router', 'Routers', 'wifi'], ['', 'All devices', 'layers']].map(([v, l, icon]) => {
+          const on = f.type === v;
+          const cnt = typeCount(v);
+          return (
+            <TouchableOpacity key={v || 'all'} onPress={() => setF((x) => ({ ...x, type: v }))} style={[s.typeTab, on && s.typeTabOn]}>
+              <Feather name={icon} size={14} color={on ? ACCENT : '#64748b'} />
+              <Text style={[s.typeTabText, on && { color: ACCENT }]}>{l}</Text>
+              {cnt != null ? <View style={[s.typeCount, on && { backgroundColor: ACCENT }]}><Text style={[s.typeCountText, on && { color: '#fff' }]}>{fmtNum(cnt)}</Text></View> : null}
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollTabs>
       <View style={[s.toolbar, isMobile && { flexDirection: 'column', alignItems: 'stretch' }]}>
         <Search value={qText} onChange={setQText} placeholder="Search name, IP, location, operator…" style={isMobile ? null : { flex: 1 }} />
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          {Select({ value: f.type, onChange: (v) => setF((x) => ({ ...x, type: v })), options: [['olt', 'OLTs'], ['switch', 'Switches'], ['router', 'Routers']], placeholder: 'All types', width: 120 })}
           {Select({ value: f.status, onChange: (v) => setF((x) => ({ ...x, status: v })), options: [['up', 'Up'], ['down', 'Down'], ['error', 'Last sync failed'], ['never', 'Never synced'], ['unknown', 'Unknown'], ['disabled', 'Disabled']], placeholder: 'All statuses', width: 150 })}
           {facetList('model').length ? Select({ value: f.model, onChange: (v) => setF((x) => ({ ...x, model: v })), options: facetList('model'), placeholder: 'All models', width: 150 }) : null}
           {facetList('location').length ? Select({ value: f.location, onChange: (v) => setF((x) => ({ ...x, location: v })), options: facetList('location'), placeholder: 'All locations', width: 160 }) : null}
           {Select({ value: f.sort, onChange: (v) => setF((x) => ({ ...x, sort: v })), options: [['type', 'Sort: type'], ['name', 'Name'], ['status', 'Status'], ['-offline', 'Most offline ONUs'], ['-onus', 'Most ONUs'], ['-last_sync', 'Last synced']], width: 160 })}
-          {can(user, 'nms.devices', 'add') ? <Btn label="Add device" icon="plus" onPress={() => setForm('new')} /> : null}
+          {can(user, 'nms.devices', 'add') ? <Btn label="Add device" icon="plus" onPress={() => openForm('new')} /> : null}
         </View>
       </View>
       {statusCounts && typeof statusCounts === 'object' ? (
@@ -866,6 +992,35 @@ const Devices = ({ user, isMobile }) => {
               { key: 'sync', title: 'Last sync', w: 130, render: (d) => (
                 <View><Text style={s.td}>{ago(pick(d, 'last_sync'))}</Text>{pick(d, 'last_error') ? <Text style={[s.muted, { color: '#b91c1c' }]} numberOfLines={1}>{pick(d, 'last_error')}</Text> : null}</View>
               ) },
+              ...((canTerm || canEdit || canAssignOp) ? [{ key: 'actions', title: 'Actions', w: 330, render: (d) => {
+                const did = devId(d);
+                const hasOp = !!pick(d, 'operator_id', 'operator_name', 'operator_phone');
+                return (
+                  <View style={s.rowActions}>
+                    {canAssignOp ? (
+                      <TouchableOpacity style={[s.actBtn, hasOp ? null : s.actBtnPrimary]} onPress={() => openForm(d, 'assign')}>
+                        <Feather name={hasOp ? 'repeat' : 'user-plus'} size={12} color={hasOp ? '#334155' : '#ffffff'} />
+                        <Text style={[s.actText, !hasOp && { color: '#ffffff' }]}>{hasOp ? 'Change operator' : 'Assign operator'}</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {canTerm ? (
+                      <TouchableOpacity style={s.actIcon} onPress={() => openDevLink(d, 'terminal')} accessibilityLabel="Terminal" title="Terminal">
+                        {linkBusy === `terminal${did}` ? <ActivityIndicator size="small" color={ACCENT} /> : <Feather name="terminal" size={13} color="#334155" />}
+                      </TouchableOpacity>
+                    ) : null}
+                    {canTerm ? (
+                      <TouchableOpacity style={[s.actIcon, !pick(d, 'web_available', 'web_url') && { opacity: 0.35 }]} disabled={!pick(d, 'web_available', 'web_url')} onPress={() => openDevLink(d, 'web')} accessibilityLabel="Web page" title={pick(d, 'web_available', 'web_url') ? 'Web page' : 'No web page set'}>
+                        {linkBusy === `web${did}` ? <ActivityIndicator size="small" color={ACCENT} /> : <Feather name="globe" size={13} color="#334155" />}
+                      </TouchableOpacity>
+                    ) : null}
+                    {canEdit ? (
+                      <TouchableOpacity style={s.actIcon} onPress={() => openForm(d)} accessibilityLabel="Edit" title="Edit">
+                        <Feather name="edit-2" size={13} color="#334155" />
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                );
+              } }] : []),
             ]} />
         )}
       </View>
@@ -1499,7 +1654,7 @@ export const NmsScreen = ({ user, refreshSignal }) => {
   const isMobile = width < 768;
   const tabs = useMemo(() => [
     ['overview', 'Overview', 'grid', can(user, 'nms.dashboard')],
-    ['devices', 'Devices', 'cpu', can(user, 'nms.devices', 'view')],
+    ['devices', 'Devices', 'cpu', can(user, 'nms.devices', 'view') || can(user, 'nms.assign')],
     ['onus', 'ONUs', 'radio', can(user, 'nms.onus', 'view')],
     ['alerts', 'Alerts', 'bell', can(user, 'nms.alerts', 'view')],
     ['events', 'Events', 'list', can(user, 'nms.events', 'view')],
@@ -1539,6 +1694,25 @@ export const NmsScreen = ({ user, refreshSignal }) => {
 };
 
 const s = StyleSheet.create({
+  typeTabs: { flexDirection: 'row', gap: 6 },
+  typeTab: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 14, height: 36, borderRadius: 9, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#ffffff' },
+  typeTabOn: { borderColor: ACCENT, backgroundColor: '#eef2ff' },
+  typeTabText: { fontSize: 13, fontWeight: '700', color: '#475569' },
+  typeCount: { minWidth: 20, paddingHorizontal: 6, height: 18, borderRadius: 9, backgroundColor: '#f1f5f9', alignItems: 'center', justifyContent: 'center' },
+  typeCountText: { fontSize: 10.5, fontWeight: '800', color: '#475569' },
+  rowActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  actBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 28, paddingHorizontal: 10, borderRadius: 7, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#ffffff' },
+  actBtnPrimary: { backgroundColor: ACCENT, borderColor: ACCENT },
+  actText: { fontSize: 11.5, fontWeight: '700', color: '#334155' },
+  actIcon: { width: 28, height: 28, borderRadius: 7, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
+  opBox: { borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 8, backgroundColor: '#ffffff', overflow: 'hidden' },
+  opSearch: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
+  opRow: { paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#f8fafc' },
+  opSel: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderWidth: 1, borderColor: '#c7d2fe', backgroundColor: '#f5f7ff', borderRadius: 8 },
+  opAvatar: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#e0e7ff', alignItems: 'center', justifyContent: 'center' },
+  opAvatarText: { fontSize: 13, fontWeight: '800', color: '#4338ca' },
+  opBtn: { paddingHorizontal: 8, height: 28, borderRadius: 6, borderWidth: 1, borderColor: '#e2e8f0', alignItems: 'center', justifyContent: 'center', backgroundColor: '#ffffff' },
+  opBtnText: { fontSize: 12, fontWeight: '700', color: ACCENT },
   modelNote: { flexDirection: 'row', gap: 6, padding: 8, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#f8fafc' },
   modelNoteText: { flex: 1, fontSize: 11.5, color: '#475569', lineHeight: 16 },
   tabs: { backgroundColor: '#ffffff', borderRadius: 10, borderWidth: 1, borderColor: '#e2e8f0', alignSelf: 'flex-start', maxWidth: '100%' },

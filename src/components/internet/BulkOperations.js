@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from '../toast/toast';
 import { OneBssApi, newClientRef } from '../../services/oneBssApi';
 import { ModalShell, Btn, Note, SearchSelect } from './shared';
+import { confirmDialog } from '../confirm/confirmDialog';
 
 /**
  * Bulk Operations on the Internet customers list.
@@ -283,6 +284,14 @@ export const BulkRechargeModal = ({ visible, rows = [], onClose, onDone }) => {
   const walletTotal = perOperator.reduce((a, o) => a + o.balance, 0);
 
   const run = async () => {
+    const sum = perOperator.reduce((a, o) => a + (Number(o.total) || 0), 0);
+    const ok0 = await confirmDialog({
+      title: `Recharge ${okItems.length} customer${okItems.length === 1 ? '' : 's'}?`,
+      description: 'Each recharge is debited from its operator wallet as it runs.',
+      lines: [['Customers', String(okItems.length)], ['Total', `₹${sum.toFixed(2)}`]],
+      confirmLabel: 'Yes, recharge all',
+    });
+    if (!ok0) return;
     setPhase('run');
     const out = okItems.map((x) => ({ internet_id: x.internet_id, username: x.username, state: 'waiting', message: 'Waiting' }));
     setResults([...out]);
@@ -397,7 +406,7 @@ export const BulkRechargeModal = ({ visible, rows = [], onClose, onDone }) => {
                 </View>
                 <Text style={[s.td, { flex: 1.7 }]}>{x.plan_name}</Text>
                 <View style={{ flex: 1.3, gap: 2 }}>
-                  <Pill text={x.type === 'advance' ? 'Advance' : 'Recharge'} tone={x.type === 'advance' ? 'violet' : 'blue'} />
+                  <Pill text={x.type === 'advance' ? 'Renewal' : 'Recharge'} tone={x.type === 'advance' ? 'violet' : 'blue'} />
                   {x.type === 'advance' && x.expiration ? <Text style={s.sub}>after {fmtDate(x.expiration)}</Text> : null}
                 </View>
                 <Text style={[s.td, { flex: 0.7, textAlign: 'right' }]}>{rupees(x.price)}</Text>

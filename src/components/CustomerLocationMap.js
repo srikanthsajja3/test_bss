@@ -13,7 +13,7 @@ import {
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { OneBssApi } from '../services/oneBssApi';
-import { toast } from 'react-toastify';
+import { toast } from './toast/toast';
 import { CustomerDevicesModal } from './CustomerDevicesModal';
 
 import { APIProvider, Map as GoogleMap, Marker, useMap, useMapsLibrary } from '@vis.gl/react-google-maps';

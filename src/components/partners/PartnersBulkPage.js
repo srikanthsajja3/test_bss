@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, TouchableOpacity, ScrollView, ActivityIndicator, TextInput, StyleSheet, Platform } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from '../toast/toast';
 import { OneBssApi } from '../../services/oneBssApi';
 import { Btn, Note } from '../internet/shared';
 import { RadiusKeyImportModal } from './RadiusKeyImportModal';
@@ -258,7 +258,7 @@ const SETTINGS = {
   set_kyc: { key: 'kyc', title: 'KYC methods', icon: 'shield', color: '#8a5a9e', opsOnly: true,
     about: 'Which Aadhaar verification methods each operator can use. Click a method on a row to add / remove it, or tick operators and add / remove a method for all of them.' },
   set_pg: { key: 'pg', title: 'Payment gateways', icon: 'credit-card', color: '#46689c', opsOnly: true,
-    about: 'Gateways per wallet, the same as the partner\'s Payment Gateways: a one-wallet operator has one row of gateways, a split-wallet operator one row each for its Internet, IPTV and OTT wallets. Click a gateway to switch it, or tick operators and switch one gateway on one wallet for all of them (operators without that wallet are skipped).' },
+    about: 'Gateway account per wallet, and for customer online recharge.' },
   set_aadhaar: { key: 'aadhaar', title: 'Aadhaar for recharge', icon: 'user-check', color: '#4c8a5a', opsOnly: true,
     about: 'Whether an operator\'s customers must be Aadhaar verified before a recharge.' },
   set_profile: { key: 'profile', title: 'One-time details edit', icon: 'edit-3', color: '#3e7c78', opsOnly: false,
@@ -275,9 +275,10 @@ const PartnerSettings = ({ isMobile, mode }) => {
   const [q, setQ] = useState('');
   const [level, setLevel] = useState(meta.opsOnly ? 'operator' : '');
   const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(PAGE);
   const [sel, setSel] = useState({});
   const [busyKey, setBusyKey] = useState('');
-  const [bulk, setBulk] = useState({ kycWhat: 'kyc_add', kyc: 'quickekyc', wallet: 'Single', gateway: 'payu', gwOn: '1', flag: '1' });
+  const [bulk, setBulk] = useState({ kycWhat: 'kyc_add', kyc: 'quickekyc', purpose: 'topup_all', account: '0', flag: '1' });
 
   const load = useCallback(async () => {
     const res = await OneBssApi.getPartnerBulkSettings();
@@ -292,10 +293,13 @@ const PartnerSettings = ({ isMobile, mode }) => {
     return all.filter((p) => (meta.opsOnly ? p.role === 'operator' : (!level || p.role === level))
       && (!t || [p.partner_name, p.company_name, p.username, String(p.partner_id)].some((v) => String(v || '').toLowerCase().includes(t))));
   }, [data, q, level, meta.opsOnly]);
-  useEffect(() => setPage(1), [q, level, mode]);
-  const pages = Math.max(1, Math.ceil(rows.length / PAGE));
-  const view = rows.slice((page - 1) * PAGE, page * PAGE);
+  useEffect(() => setPage(1), [q, level, mode, perPage]);
+  const pages = Math.max(1, Math.ceil(rows.length / perPage));
+  const view = rows.slice((page - 1) * perPage, page * perPage);
   const selIds = Object.keys(sel).filter((k) => sel[k]).map(Number);
+  // every partner that matches the search / level, on all pages
+  const allMatching = rows.length > 0 && rows.every((p) => sel[p.partner_id]);
+  const tickAllMatching = () => setSel((cur) => { const n = { ...cur }; rows.forEach((p) => { n[p.partner_id] = true; }); return n; });
 
   const save = async (action, ids, extra, key) => {
     setBusyKey(key || action);
@@ -313,7 +317,7 @@ const PartnerSettings = ({ isMobile, mode }) => {
     if (!selIds.length) return;
     let ok = false;
     if (kind === 'kyc') ok = await save(bulk.kycWhat, selIds, { providers: [bulk.kyc] }, 'bulk');
-    else if (kind === 'pg') ok = await save('gateway', selIds, { gateway: bulk.gateway, wallet: bulk.wallet, on: bulk.gwOn === '1' }, 'bulk');
+    else if (kind === 'pg') ok = await save('pg_account', selIds, { purpose: bulk.purpose, pg_account_id: Number(bulk.account) || 0 }, 'bulk');
     else if (kind === 'aadhaar') ok = await save('aadhaar_recharge', selIds, { required: bulk.flag === '1' }, 'bulk');
     else ok = await save('profile_edit', selIds, { allow: bulk.flag === '1' }, 'bulk');
     if (ok) setSel({});
@@ -321,7 +325,10 @@ const PartnerSettings = ({ isMobile, mode }) => {
 
   if (err) return <Note tone="error" text={err} />;
   if (!data) return <View style={{ padding: 24, alignItems: 'center' }}><ActivityIndicator color={meta.color} /></View>;
-  const gws = (data.gateways || []).filter((g) => !g.coming_soon);
+  const pgAccs = (data.pg_accounts || []).filter((a) => a.is_active);
+  // an operator can get its own Super Distributor's accounts or the super admin's
+  const accsFor = (p) => pgAccs.filter((a) => a.owner_id === 0 || a.owner_id === p.top_id);
+  const accLabel = (a) => `${a.name} · ${a.gateway_label}${a.owner_id === 0 ? ' · super admin' : ''}`;
   const webSelect = (value, onChange, options, width) => (Platform.OS === 'web' && typeof document !== 'undefined' ? (
     <select value={value} onChange={(e) => onChange(e.target.value)} style={{ height: 34, padding: '0 8px', borderRadius: 8, border: '1px solid #cbd5e1', background: '#fff', fontSize: 12.5, fontWeight: 600, color: '#0f172a', width }}>
       {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -329,7 +336,8 @@ const PartnerSettings = ({ isMobile, mode }) => {
   ) : null);
   const setB = (k) => (v) => setBulk((b) => ({ ...b, [k]: v }));
   const allOnPage = view.length > 0 && view.every((p) => sel[p.partner_id]);
-  const notReady = (kind === 'pg' && !data.ready?.gateways) ? 'Payment gateways per partner need migrations/partner_pg_mapping.sql on the server.'
+  const notReady = (kind === 'pg' && !data.ready?.gateways) ? 'Gateway accounts need migrations/2026_11_28_pg_accounts.sql on the server.'
+    : (kind === 'pg' && !pgAccs.length) ? 'There is no active gateway account yet — add one on the Payment Gateways page first.'
     : (kind === 'aadhaar' && !data.ready?.aadhaar_recharge) ? 'The Aadhaar-for-recharge column is not on this server yet.'
       : (kind === 'profile' && !data.ready?.profile_edit) ? 'Run migrations/partner_profile_edit.sql on the server first.' : '';
 
@@ -354,21 +362,18 @@ const PartnerSettings = ({ isMobile, mode }) => {
     if (kind === 'pg') {
       return (
         <View style={{ gap: 6 }}>
-          {Object.keys(p.pg || {}).map((w) => (
-            <View key={w} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <Text style={[s.walletTag, { color: WALLET_COLOR[w], borderColor: `${WALLET_COLOR[w]}55` }]}>{WALLET_LABEL[w] || w}</Text>
-              {gws.map((g) => {
-                const on = !!p.pg[w][g.id];
-                const key = `gw-${id}-${w}-${g.id}`;
-                return (
-                  <TouchableOpacity key={g.id} disabled={!!busyKey} onPress={() => save('gateway', [id], { gateway: g.id, wallet: w, on: !on }, key)} style={[s.opt, on && s.optOnBlue]}>
-                    {busyKey === key ? <ActivityIndicator size="small" color="#0284c7" /> : <Feather name={on ? 'check' : 'plus'} size={11} color={on ? '#0369a1' : '#94a3b8'} />}
-                    <Text style={[s.optText, on && { color: '#0369a1' }]}>{g.label}{!g.configured ? ' (no keys)' : ''}</Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          ))}
+          {Object.keys(p.pg || {}).map((pp) => {
+            const w = pp === 'customer' ? null : pp.slice(6);
+            const key = `pg-${id}-${pp}`;
+            return (
+              <View key={pp} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Text style={[s.walletTag, { color: w ? WALLET_COLOR[w] : '#0f766e', borderColor: `${w ? WALLET_COLOR[w] : '#0f766e'}55` }]}>{w ? (WALLET_LABEL[w] || w) : 'Customers'}</Text>
+                {webSelect(String(p.pg[pp] || 0), (v) => save('pg_account', [id], { purpose: pp, pg_account_id: Number(v) || 0 }, key),
+                  [['0', 'No gateway'], ...accsFor(p).map((a) => [String(a.id), accLabel(a)])], 260)}
+                {busyKey === key ? <ActivityIndicator size="small" color="#0284c7" /> : null}
+              </View>
+            );
+          })}
         </View>
       );
     }
@@ -388,7 +393,7 @@ const PartnerSettings = ({ isMobile, mode }) => {
     );
   };
 
-  const colLabel = kind === 'kyc' ? 'KYC methods' : kind === 'pg' ? 'Payment gateways (per wallet)' : kind === 'aadhaar' ? 'Aadhaar for recharge' : 'One-time details edit';
+  const colLabel = kind === 'kyc' ? 'KYC methods' : kind === 'pg' ? 'Gateway account (per wallet · customers)' : kind === 'aadhaar' ? 'Aadhaar for recharge' : 'One-time details edit';
 
   return (
     <View>
@@ -421,10 +426,10 @@ const PartnerSettings = ({ isMobile, mode }) => {
               </>
             ) : kind === 'pg' ? (
               <>
-                {webSelect(bulk.gwOn, setB('gwOn'), [['1', 'Switch ON'], ['0', 'Switch OFF']], 120)}
-                {webSelect(bulk.gateway, setB('gateway'), gws.map((g) => [g.id, g.label]), 170)}
-                <Text style={s.small}>on the</Text>
-                {webSelect(bulk.wallet, setB('wallet'), [['Single', 'Single wallet (one-wallet operators)'], ['Internet', 'Internet wallet'], ['IPTV', 'IPTV wallet'], ['OTT', 'OTT wallet']], 240)}
+                <Text style={s.small}>Give</Text>
+                {webSelect(bulk.account, setB('account'), [['0', 'No gateway (remove)'], ...pgAccs.map((a) => [String(a.id), accLabel(a)])], 260)}
+                <Text style={s.small}>for</Text>
+                {webSelect(bulk.purpose, setB('purpose'), [['topup_all', 'Top-up of every wallet'], ['topup_Single', 'Single wallet (one-wallet operators)'], ['topup_Internet', 'Internet wallet'], ['topup_IPTV', 'IPTV wallet'], ['topup_OTT', 'OTT wallet'], ['customer', 'Customer online recharge']], 240)}
               </>
             ) : kind === 'aadhaar' ? (
               webSelect(bulk.flag, setB('flag'), [['1', 'Required'], ['0', 'Not required']], 150)
@@ -434,6 +439,27 @@ const PartnerSettings = ({ isMobile, mode }) => {
             <Btn label="Apply to ticked" icon="check" onPress={applyBulk} loading={busyKey === 'bulk'} />
             <Btn label="Clear" kind="ghost" onPress={() => setSel({})} />
           </View>
+        </View>
+      ) : null}
+
+      {/* select across pages */}
+      {rows.length ? (
+        <View style={s.selBar}>
+          {allMatching ? (
+            <>
+              <Feather name="check-circle" size={13} color="#1d4ed8" />
+              <Text style={s.selBarText}>All {rows.length} {meta.opsOnly ? 'operators' : 'partners'}{q.trim() || (level && !meta.opsOnly) ? ' matching the filter' : ''} are ticked.</Text>
+              <TouchableOpacity onPress={() => setSel({})}><Text style={s.selBarLink}>Clear</Text></TouchableOpacity>
+            </>
+          ) : (
+            <>
+              <Text style={s.selBarText}>{selIds.length ? `${selIds.length} ticked.` : 'Tick partners on this page, or'}</Text>
+              <TouchableOpacity onPress={tickAllMatching}>
+                <Text style={s.selBarLink}>Tick all {rows.length} {meta.opsOnly ? 'operators' : 'partners'}{q.trim() || (level && !meta.opsOnly) ? ' matching the filter' : ''}{pages > 1 ? ` (all ${pages} pages)` : ''}</Text>
+              </TouchableOpacity>
+              {selIds.length ? <TouchableOpacity onPress={() => setSel({})}><Text style={[s.selBarLink, { color: '#64748b' }]}>Clear</Text></TouchableOpacity> : null}
+            </>
+          )}
         </View>
       ) : null}
 
@@ -470,6 +496,7 @@ const PartnerSettings = ({ isMobile, mode }) => {
       <View style={[s.rowBetween, { marginTop: 10 }]}>
         <Text style={s.small}>{rows.length} {meta.opsOnly ? 'operator(s)' : 'partner(s)'}{selIds.length ? ` · ${selIds.length} ticked` : ''}</Text>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          {webSelect(String(perPage), (v) => setPerPage(Number(v)), [['25', '25 / page'], ['50', '50 / page'], ['100', '100 / page'], ['200', '200 / page'], ['500', '500 / page']], 110)}
           <TouchableOpacity style={[s.pg, page <= 1 && { opacity: 0.4 }]} disabled={page <= 1} onPress={() => setPage(page - 1)}><Feather name="chevron-left" size={15} color="#0f172a" /></TouchableOpacity>
           <Text style={[s.small, { fontWeight: '700', color: '#0f172a' }]}>{page} / {pages}</Text>
           <TouchableOpacity style={[s.pg, page >= pages && { opacity: 0.4 }]} disabled={page >= pages} onPress={() => setPage(page + 1)}><Feather name="chevron-right" size={15} color="#0f172a" /></TouchableOpacity>
@@ -565,17 +592,13 @@ export const PartnersBulkPage = ({ isMobile, isSuperAdmin, allowed = () => true,
   const cards = [
     { group: 'Sync customers & setup', items: runTypes.map((t) => ({ id: t, ...RUNS[t] })) },
     ...(isSuperAdmin ? [
-      { group: 'Sync plan catalogs', items: [
-        ...(runTypes.includes('plans') ? [{ id: 'plans', ...RUNS.plans }] : []),
-        ...Object.entries(SINGLES).filter(([id]) => allowed(id)).map(([id, m]) => ({ id, ...m })),
-      ] },
       { group: 'Partner settings', items: Object.entries(SETTINGS).filter(([id]) => allowed(id)).map(([id, m]) => ({ id, ...m })) },
       { group: 'Imports', items: allowed('keys') ? [
         { id: 'keys', title: 'Import RADIUS keys', icon: 'key', color: '#9a7344', about: 'CSV / Excel: Internet Partner ID + API Key.' },
       ] : [] },
     ] : []),
   ].filter((g) => g.items.length);
-  // "Sync Internet plans" sits with the plan catalogs
+  // plan syncs are on the Packages page now (Sync from RADIUS / Sync IPTV / Sync OTT)
   cards.forEach((g) => { if (g.group === 'Sync customers & setup') g.items = g.items.filter((c) => c.id !== 'plans'); });
   const shown = cards.filter((g) => g.items.length);
 
@@ -742,6 +765,9 @@ export const PartnersBulkPage = ({ isMobile, isSuperAdmin, allowed = () => true,
 };
 
 const s = StyleSheet.create({
+  selBar: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: '#eff6ff', borderWidth: 1, borderColor: '#dbeafe', marginBottom: 8 },
+  selBarText: { fontSize: 12.5, color: '#1e3a8a' },
+  selBarLink: { fontSize: 12.5, fontWeight: '700', color: '#1d4ed8', textDecorationLine: 'underline' },
   head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   back: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, height: 36, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#ffffff' },
   backText: { fontSize: 12.5, fontWeight: '700', color: '#0f172a' },
@@ -804,7 +830,7 @@ const s = StyleSheet.create({
   noIptv: { fontSize: 10.5, fontWeight: '800', color: '#b45309', backgroundColor: '#fef3c7', borderWidth: 1, borderColor: '#fcd34d', borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, overflow: 'hidden' },
   failList: { marginTop: 6, padding: 8, borderRadius: 8, backgroundColor: '#fef2f2', borderWidth: 1, borderColor: '#fee2e2', gap: 3 },
   failRow: { fontSize: 11.5 },
-  walletTag: { minWidth: 64, textAlign: 'center', fontSize: 10.5, fontWeight: '800', borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 3, letterSpacing: 0.3 },
+  walletTag: { width: 80, textAlign: 'center', fontSize: 10.5, fontWeight: '800', borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 3, letterSpacing: 0.3 },
   chipCell: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
   opt: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 14, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#ffffff' },
   optOn: { borderColor: '#c4b5fd', backgroundColor: '#f5f3ff' },

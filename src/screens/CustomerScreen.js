@@ -1,10 +1,10 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity, Modal, ActivityIndicator, useWindowDimensions, Linking, Platform } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity, Modal, ActivityIndicator, useWindowDimensions, Linking, Platform, Pressable } from 'react-native';
 import { Feather, MaterialCommunityIcons, Ionicons, FontAwesome } from '@expo/vector-icons';
 import { COLORS, GLASS_CARD_INTERACTIVE } from '../constants/theme';
-import { OneBssApi, setApiConfig, newClientRef } from '../services/oneBssApi';
+import { OneBssApi, setApiConfig, newClientRef, decodeJwt } from '../services/oneBssApi';
 import { BulkOperationsMenu, BulkMigrateModal, BulkRechargeModal } from '../components/internet/BulkOperations';
-import { toast } from 'react-toastify';
+import { toast } from '../components/toast/toast';
 import { AddCustomerScreen } from './AddCustomerScreen';
 import { IptvAccountDetails } from '../components/IptvAccountDetails';
 import { InternetRechargeModal } from '../components/internet/InternetRechargeModal';
@@ -15,15 +15,19 @@ import { CustomerPhoto, isSuperAdmin, isAccountVerified, isAadhaarVerified, isRa
 import { AadhaarVerifyModal } from '../components/internet/AadhaarVerifyModal';
 import { IptvRechargeModal } from '../components/iptv/IptvRechargeModal';
 import { ComboRechargeModal } from '../components/combo/ComboRechargeModal';
+import { ComboOttRechargeModal } from '../components/combo/ComboOttRechargeModal';
 import { OttRechargeModal } from '../components/ott/OttRechargeModal';
+import { RechargeHubModal } from '../components/recharge/RechargeHubModal';
+import { ChangePlanModal } from '../components/recharge/ChangePlanModal';
 import { AddOttModal } from '../components/ott/AddOttModal';
-import { SubscriberCard, CardGrid, LayoutSwitch, VerifyBadge, useListLayout } from '../components/SubscriberCard';
-import { CustomerAccountsOverview, defaultRechargeType, formatApiDate, normaliseInternetAccount, normaliseIptvAccount } from '../components/CustomerAccountsOverview';
+import { SubscriberCard, CardGrid, LayoutSwitch, VerifyBadge, useListLayout, PersonAvatar } from '../components/SubscriberCard';
+import { CustomerAccountsOverview, defaultRechargeType, formatApiDate, normaliseInternetAccount, normaliseIptvAccount, AccountCardsStrip, OnlineRechargeBox, ComboRechargeButton } from '../components/CustomerAccountsOverview';
 import { CustomerLocationModal } from '../components/CustomerLocationModal';
 import { ListPager } from '../components/ListPager';
 import { ScrollTabs } from '../components/ScrollTabs';
 import { ColSearch, ColSelect, ColDateRange, FilterCell, TABLE_GUTTER, dateRangeParams } from '../components/ColumnFilters';
 import { CustomerDevicesModal } from '../components/CustomerDevicesModal';
+import { CustomerTransactionsPanel } from '../components/CustomerTransactionsPanel';
 import { OnlineSessionPanel } from '../components/internet/OnlineSessionPanel';
 import { IptvImportModal } from '../components/iptv/IptvImportModal';
 import { IptvLinkModal } from '../components/iptv/IptvLinkModal';
@@ -124,6 +128,8 @@ const mapCustomersListToBroadbandRow = (item, index, accIndex = 0) => {
     username: username,
     password: passwordVal,
     partner_name: partnerName,
+    partner_company: resolveApiField(intAcc.partner_company, item.partner_company),
+    partner_username: resolveApiField(intAcc.partner_username, item.partner_username),
     partner_id: partnerId,
     operator_id: partnerId,
     status_text: statusText,
@@ -366,13 +372,13 @@ const ACCOUNT_LEVEL_KEYS = [
 const col = (basis, grow) => ({ flexBasis: basis, flexGrow: grow, flexShrink: 0, minWidth: 0, paddingRight: 12, justifyContent: 'center', overflow: 'hidden' });
 const INT_COLS = {
   check: { width: 34, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
-  username: col(130, 1.3), conn: col(105, 0.5), name: col(150, 1.6), mobile: col(140, 0.8),
-  aadhaar: col(125, 0.6), operator: col(150, 1.4), partner: col(125, 0.8), branch: col(140, 1.2), plan: col(140, 1.2),
+  username: col(130, 1.3), conn: col(105, 0.5), name: col(190, 1.6), mobile: col(140, 0.8),
+  aadhaar: col(125, 0.6), operator: col(170, 1.6), branch: col(140, 1.2), plan: col(140, 1.2),
   expiry: col(175, 1), registered: col(115, 0.5), actions: col(150, 0.3),
 };
 const IPTV_COLS = {
-  stb: col(155, 1.3), status: col(110, 0.5), name: col(150, 1.6), mobile: col(140, 0.8),
-  operator: col(150, 1.4), partner: col(125, 0.8), branch: col(140, 1.2), plan: col(150, 1.3),
+  stb: col(155, 1.3), status: col(110, 0.5), name: col(190, 1.6), mobile: col(140, 0.8),
+  operator: col(170, 1.6), branch: col(140, 1.2), plan: col(150, 1.3),
   expiry: col(175, 1), registered: col(115, 0.5), actions: col(90, 0.3),
 };
 const tableMinWidth = (cols, skip = []) => Object.entries(cols).reduce((t, [k, c]) => t + (skip.includes(k) ? 0 : (c.flexBasis || c.width || 0)), 0) + 24;
@@ -393,6 +399,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     setActiveRange(findDateRange(initialRange) ? initialRange : '');
   }, [initialRange]);
   const [searchQuery, setSearchQuery] = useState(initialSearch || '');
+  const [searchFocus, setSearchFocus] = useState(false); // the suggestions under the list search
   // "Search By Username" staff: a search-only page (this account's customers), view + MAC reset
   const custScope = staffCustomerScope(user);
   const limitedStaff = custScope !== 'all';
@@ -448,6 +455,8 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
 
   const [showPasswordMap, setShowPasswordMap] = useState({});
   const [selectedRowIds, setSelectedRowIds] = useState(new Set());
+  // Distributor / Sub Distributor (an admin that is not the Super Distributor): no Bulk Operations
+  const isMidDistributor = user?.role === 'admin' && !(user?.is_top ?? decodeJwt(user?.token || '')?.is_top);
   // Bulk Operations (internet list): ticked accounts, kept across pages { [internet_id]: row }
   const [bulkSel, setBulkSel] = useState({});
   const [bulkMenu, setBulkMenu] = useState(false);
@@ -530,9 +539,13 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     return () => clearTimeout(t);
   }, [colFilters.username, colFilters.stb, colFilters.name, colFilters.mobile, colFilters.partner]);
 
+  // company name with the login username after it, so the Operator filter also finds a username
   const operatorFilterOptions = useMemo(() => {
-    if (listFacets.operators.length) return listFacets.operators;
-    return operators.map((o) => ({ value: o.partner_id, label: o.company_name || o.partner_name || o.name || `#${o.partner_id}` }));
+    const userOf = {};
+    operators.forEach((o) => { const u = o.account_username || o.partner_username || o.username; if (u) userOf[String(o.partner_id || o.id)] = u; });
+    const withUser = (v, label) => (userOf[String(v)] && !String(label).includes(userOf[String(v)]) ? `${label} · ${userOf[String(v)]}` : label);
+    if (listFacets.operators.length) return listFacets.operators.map((o) => ({ ...o, label: withUser(o.value, o.label) }));
+    return operators.map((o) => ({ value: o.partner_id, label: withUser(o.partner_id, o.company_name || o.partner_name || o.name || `#${o.partner_id}`) }));
   }, [listFacets.operators, operators]);
 
   const selectedOpObj = useMemo(() => {
@@ -540,8 +553,13 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     return operators.find((op) => String(op.partner_id || op.id) === String(selectedOperatorId));
   }, [operators, selectedOperatorId]);
 
+  // "#1116 - pol_vrplay · Vrplay Broadband" (partner name, then company name when it differs)
+  const opCompany = (op) => {
+    const c = String(op?.company_name || '').trim();
+    return c && c !== String(op?.partner_name || '').trim() ? c : '';
+  };
   const selectedOpLabel = selectedOpObj
-    ? `#${selectedOpObj.partner_id || selectedOpObj.id} - ${selectedOpObj.partner_name || selectedOpObj.company_name}`
+    ? `#${selectedOpObj.partner_id || selectedOpObj.id} - ${selectedOpObj.partner_name || selectedOpObj.company_name}${opCompany(selectedOpObj) ? ` · ${opCompany(selectedOpObj)}` : ''}`
     : `All Operators (${operators.length})`;
 
   const filteredOperators = useMemo(() => {
@@ -549,9 +567,10 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     const q = operatorSearchQuery.toLowerCase().trim();
     return operators.filter((op) => {
       const idStr = String(op.partner_id || op.id || '').toLowerCase();
-      const nameStr = String(op.partner_name || op.company_name || op.name || '').toLowerCase();
-      const userStr = String(op.username || '').toLowerCase();
-      return idStr.includes(q) || nameStr.includes(q) || userStr.includes(q);
+      // partner name, company name, login and mobile all match
+      const hay = [op.partner_name, op.company_name, op.name, op.username, op.partner_username, op.partner_mobile]
+        .map((v) => String(v || '').toLowerCase());
+      return idStr.includes(q) || hay.some((v) => v.includes(q));
     });
   }, [operators, operatorSearchQuery]);
 
@@ -865,8 +884,15 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           );
         });
         if (cleanMobile.length === 10 && !limitedStaff) {
+          // the customer's operator: needed when this mobile has customers under more than one
+          // operator (else the server can't tell whose STBs these are and refuses with a 400)
+          const det = customerDetailsRef.current[key] || {};
+          const ownOp = (det.iptv_accounts || []).map((a) => a.partner_id).find(Boolean)
+            || (det.internet_accounts || []).map((a) => a.partner_id).find(Boolean) || null;
           tasks.push(
-            OneBssApi.syncIptvCustomers(cleanMobile).then((syncRes) => {
+            OneBssApi.syncIptvCustomers(cleanMobile, ownOp).then((syncRes) => {
+              if (!syncRes.ok && syncRes.status === 404) return; // no IPTV at Pioneer for this mobile: nothing to sync
+              if (!syncRes.ok && /not linked to an operator yet/i.test(syncRes.data?.message || '')) return;
               if (!syncRes.ok) {
                 problems.push(`IPTV: ${syncRes.data?.message || 'not synced'}`);
                 return;
@@ -995,6 +1021,38 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     syncCustomerAccounts(activeCustomerId, ids, mobile);
   }, [activeCustomerId, activeDetailsLoaded]);
 
+  // A change went through anywhere (recharge, edit, add, delete - oneBssApi 'onebss:data-changed'):
+  // re-read the list and the open customer from our server (no provider sync - the action that
+  // changed it already did that), and forget other customers' saved copies so they load fresh.
+  const activeIdRef = React.useRef(activeCustomerId);
+  activeIdRef.current = activeCustomerId;
+  useEffect(() => {
+    let t = null;
+    const onChanged = () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        const open = activeIdRef.current;
+        const keep = open === null ? null : String(open);
+        setCustomerDetails((prev) => {
+          const next = keep !== null && prev[keep] ? { [keep]: prev[keep] } : {};
+          customerDetailsRef.current = next;
+          return next;
+        });
+        loadCustomerDataFromApi();
+        if (open !== null) fetchCustomerDetails(open, true);
+      }, 700);
+    };
+    window.addEventListener('onebss:data-changed', onChanged);
+    return () => { clearTimeout(t); window.removeEventListener('onebss:data-changed', onChanged); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Back from a customer to the list: the list is read again (what changed there shows up)
+  const prevActiveId = React.useRef(activeCustomerId);
+  useEffect(() => {
+    if (prevActiveId.current !== null && activeCustomerId === null) loadCustomerDataFromApi();
+    prevActiveId.current = activeCustomerId;
+  }, [activeCustomerId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Top-bar Refresh: refresh whatever is on screen (customer -> provider sync, list -> reload)
   const firstRefreshSignal = React.useRef(true);
   useEffect(() => {
@@ -1014,7 +1072,8 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
   useEffect(() => {
     if (!pendingOpen || !activeCustomer || !activeDetailsLoaded) return;
     const list = pendingOpen.kind === 'iptv' ? activeCustomer.iptv_accounts : activeCustomer.internet_accounts;
-    const index = (Array.isArray(list) ? list : []).findIndex((a) => (pendingOpen.kind === 'iptv'
+    // open=int_first: the customer's (first) internet account - from the IPTV / OTT lists
+    const index = pendingOpen.id === 'first' ? ((Array.isArray(list) && list.length) ? 0 : -1) : (Array.isArray(list) ? list : []).findIndex((a) => (pendingOpen.kind === 'iptv'
       ? String(a.id ?? a.iptv_id) === String(pendingOpen.id)
       : String(a.internet_id) === String(pendingOpen.id) || (a.username && String(a.username) === String(pendingOpen.id))));
     setPendingOpen(null);
@@ -1022,7 +1081,8 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     setActiveAccountSel({ kind: pendingOpen.kind, index });
     if (typeof window !== 'undefined' && window.history && window.history.replaceState) {
       // replace (not push): Back from the details goes to the account overview, then the list
-      const hash = buildListHash([`sub_id=${activeCustomer.cust_id}`, `acc=${pendingOpen.kind === 'iptv' ? 'iptv' : 'int'}_${index}`, ...ottParam()]);
+      // back=list: opened from the list, so the details page's Back goes back to the list
+      const hash = buildListHash([`sub_id=${activeCustomer.cust_id}`, `acc=${pendingOpen.kind === 'iptv' ? 'iptv' : 'int'}_${index}`, 'back=list', ...ottParam()]);
       window.history.replaceState(null, '', `#${hash}`);
     }
   }, [pendingOpen, activeCustomer, activeDetailsLoaded]);
@@ -1041,7 +1101,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       base.internet_accounts = [];
       const row = mapCustomersListToIptvRow(base, idx, accIndex);
       const acc = customer.iptv_accounts?.[accIndex] || {};
-      const stb = resolveApiField(acc.pioneer_stb_id, acc.stb_box);
+      const stb = resolveApiField(acc.stb_box, acc.pioneer_stb_id);
       return { ...row, username: row.username || (acc.device_name ? acc.device_name : stb ? `STB ${stb}` : `IPTV #${acc.id ?? ''}`) };
     }
     return mapCustomersListToBroadbandRow(base, idx, accIndex);
@@ -1203,7 +1263,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     }
   };
 
-  // Runs one recharge / advance renewal. kind: 'internet' | 'iptv'.
+  // Runs one recharge / renewal. kind: 'internet' | 'iptv'.
   // IPTV passes subPlanIds (1 DPO + add-ons) instead of planId/subPlanId.
   // Every attempt carries a client_ref. If the answer is lost (network drop, browser or proxy
   // timeout, server error without our own result) we do NOT report "failed" — the provider may
@@ -1217,8 +1277,9 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     }
     const clientRef = newClientRef();
     const succeeded = (data) => {
-      const kindLabel = (data.renewal_type || type) === 'advance' ? 'Advance renewal' : 'Recharge';
-      const expiryNote = data.new_expiry_date ? ` New expiry: ${formatApiDate(data.new_expiry_date)}.` : '';
+      const kindLabel = (data.renewal_type || type) === 'advance' ? 'Renewal' : 'Recharge';
+      // the new expiry is saved here at once; RADIUS / Pioneer may take a few minutes to show it
+      const expiryNote = data.new_expiry_date ? ` New expiry: ${formatApiDate(data.new_expiry_date)}. The provider may take a few minutes to show it.` : '';
       const amountNote = data.amount !== undefined ? ` ₹${Number(data.amount).toFixed(2)} debited.` : '';
       toast.success(`${kindLabel} successful for ${label}.${amountNote}${expiryNote}`);
       refreshAfterRecharge(kind, id);
@@ -1233,7 +1294,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       res = kind === 'iptv'
         ? await OneBssApi.rechargeIptvAccount(id, subPlanIds, clientRef, internetId)
         : kind === 'ott'
-        ? await OneBssApi.rechargeOtt(id, subPlanId, clientRef)
+        ? await OneBssApi.rechargeOtt(id, subPlanId, clientRef, internetId)
         : await OneBssApi.rechargeInternetAccount(id, planId, subPlanId, clientRef);
     } catch (e) {
       res = { ok: false, status: 0, data: {} };
@@ -1276,8 +1337,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       if (res.status === 402 && data.amount_required !== undefined) {
         reason += ` (needs ₹${data.amount_required}, wallet has ₹${data.wallet_balance ?? 0})`;
       }
-      if (data.rolled_back || data.charged === false) reason += ' — nothing was charged';
-      toast.error(`Recharge failed for ${label}: ${reason}`, { autoClose: 9000 });
+      toast.error(`Recharge failed — ${reason}`, { autoClose: 9000 });
       return false;
     }
 
@@ -1361,9 +1421,48 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     }
   };
 
+  // ---- Cancel & refund (Change plan = cancel & refund, then the Recharge window) ----
+  // for a recharge the provider refused (e.g. the plan is not valid at RADIUS): the server first
+  // checks the provider; a part that went through after all is kept, the rest is refunded
+  const runCancelRecharge = async (account, kind, thenChange = false) => {
+    const open = account?.open_recharge;
+    if (!open || recheckBusy.current) return;
+    const why = open.internet?.message || open.iptv?.message || open.ott?.message || '';
+    const label = kind === 'iptv' ? iptvLabel(account) : (account.username || `Internet #${account.internet_id}`);
+    const ask = thenChange
+      ? `Cancel this recharge of ${label} (₹${Number(open.amount || 0).toFixed(2)}), refund it to the wallet, and choose another plan?`
+      : `Cancel this recharge of ${label} and refund ₹${Number(open.amount || 0).toFixed(2)} to the wallet?`;
+    if (typeof window !== 'undefined' && window.confirm && !window.confirm(`${ask}${why ? `\n\nProvider said: ${why}` : ''}\n\nThe provider is checked first: if the renewal went through after all, it is kept and not refunded.`)) return;
+    recheckBusy.current = true;
+    const t = toast.info(`Checking ${label} with the provider before cancelling…`, { autoClose: false });
+    let ok = false;
+    try {
+      const res = await OneBssApi.cancelRecharge(open.log_id, why ? `provider said: ${why}`.slice(0, 190) : '');
+      toast.dismiss(t);
+      const d = res.data || {};
+      ok = res.ok && d.success !== false;
+      if (ok) toast.success(`${label}: ${d.message || 'Cancelled and refunded.'}`, { autoClose: 10000 });
+      else toast.error(`${label}: ${d.message || 'Could not cancel.'}`, { autoClose: 12000 });
+      ok = ok && Number(d.refunded) > 0;
+    } finally {
+      recheckBusy.current = false;
+      loadCustomerDataFromApi();
+      if (activeCustomerId !== null) fetchCustomerDetails(activeCustomerId, true);
+      try {
+        window.dispatchEvent(new Event('onebss:wallet-changed'));
+      } catch (e) {}
+    }
+    if (ok && thenChange && kind !== 'iptv') {
+      // the account is free again: the Recharge window with all the plans
+      const fresh = { ...account, open_recharge: null };
+      setTimeout(() => openInternetRecharge(fresh, defaultRechargeType({ expiration: fresh.expiration }) === 'advance', true), 300);
+    }
+  };
+
   // ---- OTT ----
   const [ottRechargeReq, setOttRechargeReq] = useState(null); // raw ott account
   const [addOttFor, setAddOttFor] = useState(null); // customer record
+  const [autoAddIptv, setAutoAddIptv] = useState(false); // "Add IPTV" from a details page's cards
   const openOttRecharge = (acc) => {
     if (acc?.open_recharge) {
       runRecheck(acc, 'ott');
@@ -1374,7 +1473,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
   const confirmOttRecharge = (subPlanId) => {
     const acc = ottRechargeReq;
     if (!acc) return Promise.resolve(false);
-    return runRecharge({ kind: 'ott', id: acc.id, subPlanId, label: `OTT ${acc.subscriber_id || `#${acc.id}`}` });
+    return runRecharge({ kind: 'ott', id: acc.id, subPlanId, internetId: hubInternetId, label: `OTT ${acc.subscriber_id || `#${acc.id}`}` });
   };
   const deactivateOtt = async (acc) => {
     const ok = typeof window !== 'undefined' && window.confirm
@@ -1399,13 +1498,9 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     setIptvRechargeReq(acc);
   };
 
-  const openInternetRecharge = (account, advance) => {
+  const openInternetRecharge = (account, advance, inline = false) => {
     if (account?.open_recharge) {
       runRecheck(account, 'internet');
-      return;
-    }
-    if (account?.combo_lock) {
-      toast.info(`${account.username || 'This account'} is on combo "${account.combo_lock.combo_name}". Renew it with Combo recharge.`);
       return;
     }
     if (!isRadiusVerified(account)) {
@@ -1418,7 +1513,59 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       setVerifyReq(account);
       return;
     }
-    setRechargeReq({ account, advance });
+    // Recharge window: Internet, the combos, IPTV and OTT of this internet account
+    closeAllFlows();
+    hubBackRef.current = null;
+    setFlowInline(!!inline);
+    setHubFor(account);
+  };
+  const openChangePlan = (account, inline = false) => {
+    if (account?.open_recharge) {
+      runRecheck(account, 'internet');
+      return;
+    }
+    closeAllFlows();
+    hubBackRef.current = null; // opened by its own button: Back closes it
+    setFlowInline(!!inline);
+    setChangePlanFor(account);
+  };
+
+  // ---- Recharge window (one internet account) ----
+  const [hubFor, setHubFor] = useState(null); // raw internet account
+  const [hubInternetId, setHubInternetId] = useState(null); // the internet account IPTV / OTT recharges follow
+  const [changePlanFor, setChangePlanFor] = useState(null); // raw internet account
+  const afterOttAdded = React.useRef(null);
+  const hubPick = async ({ kind, mode, iptvId, ottId, created }) => {
+    const acc = hubFor;
+    setHubFor(null);
+    if (!acc) return;
+    let cust = activeCustomer;
+    if (created && activeCustomerId !== null) {
+      // a new IPTV / OTT account was just made: load it
+      const d = await fetchCustomerDetails(activeCustomerId, true);
+      if (d) cust = { ...activeCustomer, ...d };
+    }
+    const tv = iptvId ? (cust?.iptv_accounts || []).find((a) => String(a.id) === String(iptvId)) : null;
+    const ott = ottId ? (cust?.ott_accounts || []).find((a) => String(a.id) === String(ottId)) : null;
+    if ((iptvId && !tv) || (ottId && !ott)) {
+      toast.error('The account was made — refresh the page and press Recharge again.');
+      return;
+    }
+    const net = (cust?.internet_accounts || []).find((a) => String(a.internet_id) === String(acc.internet_id)) || acc;
+    // the combo windows pick these accounts automatically (one of each)
+    const scoped = { ...cust, internet_accounts: [net], iptv_accounts: tv ? [tv] : [], ott_accounts: ott ? [ott] : [] };
+    setHubInternetId(acc.internet_id);
+    if (kind === 'internet') setRechargeReq({ account: net, advance: mode === 'renewal' });
+    else if (kind === 'iptv_combo') setComboRechargeFor(scoped);
+    else if (kind === 'tri_combo') setComboTriFor(scoped);
+    else if (kind === 'ott_combo') setComboOttFor(scoped);
+    else if (kind === 'iptv') {
+      if (tv.open_recharge) runRecheck(tv, 'iptv');
+      else setIptvRechargeReq(tv);
+    } else if (kind === 'ott') {
+      if (ott.open_recharge) runRecheck(ott, 'ott');
+      else setOttRechargeReq(ott);
+    }
   };
 
   const confirmInternetRecharge = (packageId, subPlanId) => {
@@ -1458,19 +1605,60 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       kind: 'iptv',
       id: acc.id,
       subPlanIds,
-      internetId: opts.internetId || null, // the internet account the IPTV dates follow
+      internetId: opts.internetId || hubInternetId || null, // the internet account the IPTV belongs to / dates follow
       label: iptvLabel(acc),
     });
   };
 
   // ---- Combo recharge (one internet account + one STB, combo plan + IPTV add-ons) ----
   const [comboRechargeFor, setComboRechargeFor] = useState(null); // customer record
-  const runComboRecharge = async ({ internet, iptv, combo, addonIds }) => {
-    const label = `${internet.username || `Internet #${internet.internet_id}`} + ${iptvLabel(iptv)}`;
+
+  // ---- Internet + OTT combo (one internet account + one OTT account) ----
+  const [comboOttFor, setComboOttFor] = useState(null);
+  const [comboTriFor, setComboTriFor] = useState(null); // Internet + IPTV + OTT combo recharge
+  const runComboOttRecharge = async ({ internet, ott, combo }) => {
+    const label = `${internet.username || `Internet #${internet.internet_id}`} + OTT ${ott.subscriber_id || `#${ott.id}`}`;
+    const clientRef = newClientRef();
+    const refresh = () => {
+      refreshAfterRecharge('internet', internet.internet_id);
+      try { window.dispatchEvent(new Event('onebss:wallet-changed')); } catch (e) {}
+    };
+    let res;
+    try {
+      res = await OneBssApi.rechargeComboOtt({ internetId: internet.internet_id, ottId: ott.id, comboId: combo.combo_id, clientRef });
+    } catch (e) {
+      res = { ok: false, status: 0, data: {} };
+    }
+    const data = res.data || {};
+    if (res.ok && data.success !== false) {
+      const amt = data.amount !== undefined ? ` ₹${Number(data.amount).toFixed(2)} debited.` : '';
+      toast.success(`Combo ${combo.combo_name} renewed for ${label}.${amt}`, { autoClose: 9000 });
+      refresh();
+      return true;
+    }
+    if (data.recheck || data.recheck_required || data.pending || res.status === 207 || res.status === 202) {
+      toast.warning(`${label}: ${data.message || 'Combo recharge not completed — use Recheck.'}`, { autoClose: 15000 });
+      refresh();
+      return true;
+    }
+    if (data.internet_failed) {
+      toast.error(`Recharge failed — ${data.message}`, { autoClose: 12000 });
+      return false;
+    }
+    let reason = data.message || `HTTP ${res.status}`;
+    if (res.status === 402 && data.amount_required !== undefined) {
+      reason += ` (needs ₹${data.amount_required}, wallet has ₹${data.wallet_balance ?? 0})`;
+    }
+    toast.error(`Recharge failed — ${reason}`, { autoClose: 9000 });
+    return false;
+  };
+  const runComboRecharge = async ({ internet, iptv, ott = null, combo, addonIds }) => {
+    const label = `${internet.username || `Internet #${internet.internet_id}`} + ${iptvLabel(iptv)}${ott ? ` + ${ott.subscriber_id ? `OTT ${ott.subscriber_id}` : `OTT #${ott.id}`}` : ''}`;
     const clientRef = newClientRef();
     const refreshBoth = () => {
       refreshAfterRecharge('internet', internet.internet_id);
       refreshAfterRecharge('iptv', iptv.id);
+      if (ott) refreshAfterRecharge('ott', ott.id);
       try {
         window.dispatchEvent(new Event('onebss:wallet-changed'));
       } catch (e) {}
@@ -1479,6 +1667,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       const exp = [
         data.internet?.new_expiry_date ? `Internet till ${formatApiDate(data.internet.new_expiry_date)}` : null,
         data.iptv?.new_expiry_date ? `IPTV till ${formatApiDate(data.iptv.new_expiry_date)}` : null,
+        ott && data.ott?.expected_expiry ? `OTT till ${formatApiDate(data.ott.expected_expiry)}` : null,
       ].filter(Boolean).join(', ');
       const amt = data.amount !== undefined ? ` ₹${Number(data.amount).toFixed(2)} debited.` : '';
       toast.success(`Combo ${combo.combo_name} renewed for ${label}.${amt}${exp ? ` ${exp}.` : ''}`, { autoClose: 9000 });
@@ -1488,7 +1677,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
 
     let res;
     try {
-      res = await OneBssApi.rechargeCombo({ internetId: internet.internet_id, iptvId: iptv.id, comboId: combo.combo_id, addonSubPlanIds: addonIds, clientRef });
+      res = await OneBssApi.rechargeCombo({ internetId: internet.internet_id, iptvId: iptv.id, ottId: ott ? ott.id : null, comboId: combo.combo_id, addonSubPlanIds: addonIds, clientRef });
     } catch (e) {
       res = { ok: false, status: 0, data: {} };
     }
@@ -1505,6 +1694,11 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       return true;
     }
     if (res.ok && data.success !== false) return done(data);
+    if (data.internet_failed) {
+      // internet goes first: RADIUS refused it, the recharge stopped there (nothing debited)
+      toast.error(`Recharge failed — ${data.message}`, { autoClose: 12000 });
+      return false;
+    }
 
     const definite = (res.status > 0 && res.status < 500) || data.charged === false || data.rolled_back;
     if (definite) {
@@ -1512,8 +1706,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       if (res.status === 402 && data.amount_required !== undefined) {
         reason += ` (needs ₹${data.amount_required}, wallet has ₹${data.wallet_balance ?? 0})`;
       }
-      if (data.rolled_back || data.charged === false) reason += ' — nothing was charged';
-      toast.error(`Combo recharge failed for ${label}: ${reason}`, { autoClose: 9000 });
+      toast.error(`Recharge failed — ${reason}`, { autoClose: 9000 });
       return false;
     }
 
@@ -1526,6 +1719,12 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       if (state === 'completed') {
         toast.dismiss(checking);
         return done({});
+      }
+      if (state === 'refunded') {
+        toast.dismiss(checking);
+        toast.error('Recharge failed — the internet recharge was not accepted.', { autoClose: 12000 });
+        refreshBoth();
+        return false;
       }
       if (state === 'failed') {
         toast.dismiss(checking);
@@ -1622,6 +1821,155 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
   const currentInternetAccount =
     activeAccountSel?.kind === 'internet' ? activeCustomer?.internet_accounts?.[activeAccountSel.index] || null : null;
 
+  // The recharge windows. inline = shown inside the internet account page (in place of its
+  // details), else as pop-ups (the accounts overview).
+  const [flowInline, setFlowInline] = useState(false);
+  const closeAllFlows = () => {
+    setHubFor(null);
+    setChangePlanFor(null);
+    setRechargeReq(null);
+    setComboRechargeFor(null);
+    setComboTriFor(null);
+    setComboOttFor(null);
+    setIptvRechargeReq(null);
+    setOttRechargeReq(null);
+  };
+  // Back / Cancel in a window opened from the Recharge window returns to it (one step back);
+  // after a recharge went through, everything closes.
+  const hubBackRef = React.useRef(null); // the internet account whose Recharge window opened the current one
+  const flowDoneRef = React.useRef(false);
+  const stepBack = (setter) => () => {
+    setter(null);
+    const back = hubBackRef.current;
+    if (back && !flowDoneRef.current) {
+      setHubFor(back);
+    } else {
+      hubBackRef.current = null;
+      if (flowDoneRef.current) setFlowInline(false);
+    }
+    flowDoneRef.current = false;
+  };
+  const markDone = (fn) => async (...args) => {
+    const ok = await fn(...args);
+    if (ok) flowDoneRef.current = true;
+    return ok;
+  };
+  const leaveFlow = () => {
+    hubBackRef.current = null;
+    flowDoneRef.current = false;
+    closeAllFlows();
+    setFlowInline(false);
+  };
+  const flowStep = hubFor ? null
+    : changePlanFor ? 'Change plan'
+      : rechargeReq ? (rechargeReq.advance ? 'Internet renewal' : 'Internet')
+        : comboRechargeFor ? 'Internet + IPTV'
+          : comboTriFor ? 'Internet + IPTV + OTT'
+            : comboOttFor ? 'Internet + OTT'
+              : iptvRechargeReq ? 'IPTV'
+                : ottRechargeReq ? 'OTT' : null;
+
+  const rechargeFlow = (inline) => {
+    const all = (
+      <>
+      <RechargeHubModal inline={inline}
+        visible={!!hubFor}
+        account={hubFor}
+        onClose={() => { setHubFor(null); hubBackRef.current = null; if (inline) setFlowInline(false); }}
+        onPick={(choice) => {
+          // Back returns to the Recharge choices, unless Renewal went straight on (nothing to choose)
+          hubBackRef.current = choice.auto ? null : hubFor;
+          hubPick(choice);
+        }}
+        canChangePlan={!inline && canAny(user, [['internet.recharge'], ['combo.recharge']])}
+        allowed={{
+          internet: canAny(user, [['internet.recharge'], ['internet.advance_renewal']]),
+          combo: can(user, 'combo.recharge'),
+          iptv: can(user, 'iptv.recharge'),
+          ott: can(user, 'ott.recharge'),
+        }}
+        onChangePlan={() => { const a = hubFor; hubBackRef.current = a; setHubFor(null); setChangePlanFor(a); }}
+        onNeedOtt={(then) => {
+          // the OTT form (it may need email / date of birth), then back to the recharge
+          const a = hubFor;
+          setHubFor(null);
+          afterOttAdded.current = () => { setHubFor(a); if (then) setTimeout(then, 0); };
+          setAddOttFor(activeCustomer);
+        }}
+      />
+      <ChangePlanModal inline={inline}
+        visible={!!changePlanFor}
+        account={changePlanFor}
+        onClose={stepBack(setChangePlanFor)}
+        onDone={() => {
+          flowDoneRef.current = true;
+          if (activeCustomerId !== null) fetchCustomerDetails(activeCustomerId, true);
+          try {
+            window.dispatchEvent(new Event('onebss:wallet-changed'));
+          } catch (e) {}
+        }}
+      />
+      <InternetRechargeModal inline={inline}
+        visible={!!rechargeReq}
+        account={rechargeReq?.account}
+        advance={!!rechargeReq?.advance}
+        renewalOnly
+        onChangePlan={canAny(user, [['internet.recharge'], ['combo.recharge']]) ? (acc) => { setRechargeReq(null); setChangePlanFor(acc); } : null}
+        onClose={stepBack(setRechargeReq)}
+        onConfirm={markDone(confirmInternetRecharge)}
+      />
+      <IptvRechargeModal inline={inline} visible={!!iptvRechargeReq} account={iptvRechargeReq} onClose={stepBack(setIptvRechargeReq)} onConfirm={markDone(confirmIptvRecharge)} />
+      <ComboRechargeModal inline={inline} visible={!!comboRechargeFor} customer={comboRechargeFor} onChangePlan={canAny(user, [['internet.recharge'], ['combo.recharge']]) ? (acc) => { setComboRechargeFor(null); setChangePlanFor(acc); } : null} onClose={stepBack(setComboRechargeFor)} onConfirm={markDone(runComboRecharge)} />
+      <ComboRechargeModal inline={inline} visible={!!comboTriFor} customer={comboTriFor} withOtt onChangePlan={canAny(user, [['internet.recharge'], ['combo.recharge']]) ? (acc) => { setComboTriFor(null); setChangePlanFor(acc); } : null} onClose={stepBack(setComboTriFor)} onConfirm={markDone(runComboRecharge)} />
+      <ComboOttRechargeModal inline={inline} visible={!!comboOttFor} customer={comboOttFor} onClose={stepBack(setComboOttFor)} onConfirm={markDone(runComboOttRecharge)} />
+      <OttRechargeModal inline={inline} visible={!!ottRechargeReq} account={ottRechargeReq} onClose={stepBack(setOttRechargeReq)} onConfirm={markDone(confirmOttRecharge)} />
+      </>
+    );
+    if (!inline) return all;
+    const active = hubFor || changePlanFor || rechargeReq || comboRechargeFor || comboTriFor || comboOttFor || iptvRechargeReq || ottRechargeReq;
+    if (!active) return null;
+    // only the open one, as a card in the page
+    const kids = React.Children.toArray(all.props.children).filter((el) => el && el.props && el.props.visible);
+    const crumb = (label, onPress, last) => (
+      <TouchableOpacity key={label} disabled={!onPress} onPress={onPress} style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <Text style={{ fontSize: 13, fontWeight: last ? '800' : '600', color: last ? '#0f172a' : '#0f766e' }}>{label}</Text>
+        {!last ? <Feather name="chevron-right" size={14} color="#94a3b8" /> : null}
+      </TouchableOpacity>
+    );
+    const backTo = hubBackRef.current;
+    const isRenewal = (hubFor || backTo) && defaultRechargeType({ expiration: (hubFor || backTo).expiration }) === 'advance';
+    const steps = [
+      crumb('Account details', leaveFlow, false),
+      hubFor || backTo ? crumb(isRenewal ? 'Renewal' : 'Recharge', hubFor ? null : () => {
+        // one step back to the Recharge window
+        const a = backTo;
+        closeAllFlows();
+        setHubFor(a);
+      }, !flowStep) : null,
+      flowStep ? crumb(flowStep, null, true) : null,
+    ].filter(Boolean);
+    return (
+      <View style={{ gap: 10 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap', paddingVertical: 8, paddingHorizontal: 12, borderRadius: 10, backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#e2e8f0' }}>
+          <TouchableOpacity onPress={leaveFlow} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Feather name="x" size={16} color="#64748b" />
+          </TouchableOpacity>
+          <View style={{ width: 1, height: 16, backgroundColor: '#e2e8f0' }} />
+          {steps}
+        </View>
+        {kids.slice(0, 1)}
+      </View>
+    );
+  };
+
+  // another account opened: the page's recharge window closes
+  useEffect(() => {
+    if (flowInline) {
+      closeAllFlows();
+      setFlowInline(false);
+    }
+  }, [activeAccountSel?.kind, activeAccountSel?.index, activeCustomerId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const accountActionModals = (
     <>
       {/* ONU details — opened from the list row or the internet account page */}
@@ -1630,13 +1978,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         onClose={() => setSelectedDevicesCustomer(null)}
         customer={selectedDevicesCustomer}
       />
-      <InternetRechargeModal
-        visible={!!rechargeReq}
-        account={rechargeReq?.account}
-        advance={!!rechargeReq?.advance}
-        onClose={() => setRechargeReq(null)}
-        onConfirm={confirmInternetRecharge}
-      />
+      {flowInline ? null : rechargeFlow(false)}
       <VerifyCustomerModal
         visible={!!verifyCustReq}
         internetId={verifyCustReq?.internet_id}
@@ -1657,15 +1999,15 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       <SessionHistoryModal visible={!!sessionReq} internetId={sessionReq?.internet_id} username={sessionReq?.username} onClose={() => setSessionReq(null)} />
       <AuthLogsModal visible={!!authLogsReq} internetId={authLogsReq?.internet_id} username={authLogsReq?.username} onClose={() => setAuthLogsReq(null)} />
       {canSeeDocuments ? <DocumentsModal visible={documentsOpen} customer={activeCustomer} onClose={() => setDocumentsOpen(false)} /> : null}
-      <IptvRechargeModal visible={!!iptvRechargeReq} account={iptvRechargeReq} onClose={() => setIptvRechargeReq(null)} onConfirm={confirmIptvRecharge} />
-      <ComboRechargeModal visible={!!comboRechargeFor} customer={comboRechargeFor} onClose={() => setComboRechargeFor(null)} onConfirm={runComboRecharge} />
-      <OttRechargeModal visible={!!ottRechargeReq} account={ottRechargeReq} onClose={() => setOttRechargeReq(null)} onConfirm={confirmOttRecharge} />
       <AddOttModal
         visible={!!addOttFor}
         customer={addOttFor}
-        onClose={() => setAddOttFor(null)}
-        onAdded={() => {
-          if (activeCustomerId !== null) fetchCustomerDetails(activeCustomerId, true);
+        onClose={() => { setAddOttFor(null); afterOttAdded.current = null; }}
+        onAdded={async () => {
+          if (activeCustomerId !== null) await fetchCustomerDetails(activeCustomerId, true);
+          const next = afterOttAdded.current;
+          afterOttAdded.current = null;
+          if (next) next(); // made from the Recharge window: carry on with the recharge
         }}
       />
 
@@ -2144,7 +2486,14 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       toast.warning(`${cust.username || cust.stb_box || 'This account'} is not linked to a customer yet.`);
       return;
     }
-    // the clicked username / STB opens straight on its own details
+    // IPTV list: the customer opens on the Internet page (their internet account; the STB is a
+    // card there). No internet account -> the customer's account overview there.
+    if (viewMode === 'iptv') {
+      if (typeof window !== 'undefined') window.location.hash = `customers?sub_id=${encodeURIComponent(cId)}&open=int_first`;
+      if (onAutoCloseSidebar) onAutoCloseSidebar();
+      return;
+    }
+    // the clicked username opens straight on its own details
     const open = viewMode === 'iptv'
       ? (cust.iptv_id ? `iptv_${cust.iptv_id}` : null)
       : (cust.internet_id ? `int_${encodeURIComponent(cust.internet_id)}` : null);
@@ -2164,14 +2513,36 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
   const cameFromOtt = () => typeof window !== 'undefined' && /[?&]from=ott(&|$)/.test(window.location.hash);
   const ottParam = () => (cameFromOtt() ? ['from=ott'] : []);
 
-  // "Details" on an account card -> existing full detail screen for that account
-  const handleOpenAccountDetails = (kind, accIndex) => {
+  // the details page was opened straight from the list (username / STB clicked there)
+  const backGoesToList = () => typeof window !== 'undefined' && /[?&]back=list(&|$)/.test(window.location.hash);
+
+  // "Details" on an account card (or a card of the strip on a details page) -> that account's details
+  const handleOpenAccountDetails = (kind, accIndex, keepBack = false) => {
     if (!activeCustomer) return;
+    const back = keepBack && backGoesToList() ? ['back=list'] : [];
     setActiveAccountSel({ kind, index: accIndex });
     if (typeof window !== 'undefined') {
-      window.location.hash = buildListHash([`sub_id=${activeCustomer.cust_id}`, `acc=${kind === 'iptv' ? 'iptv' : 'int'}_${accIndex}`, ...ottParam()]);
+      window.location.hash = buildListHash([`sub_id=${activeCustomer.cust_id}`, `acc=${kind === 'iptv' ? 'iptv' : 'int'}_${accIndex}`, ...back, ...ottParam()]);
     }
   };
+
+  // the customer's account cards on top of a details page: switch account, combo recharge, or all accounts
+  const viewOnlyAdmin = limitedStaff || String(user?.role || user?.account_role || '').toLowerCase().replace(/[\s_-]+/g, '') === 'admin';
+  const canCombo = !viewOnlyAdmin && can(user, 'combo.recharge');
+  const accountStrip = activeCustomer && activeAccountSel ? (
+    <AccountCardsStrip
+      customer={activeCustomer}
+      active={activeAccountSel}
+      onSelect={(kind, idx) => (kind === 'ott' ? showAllAccounts() : handleOpenAccountDetails(kind, idx, true))}
+      onAllAccounts={() => showAllAccounts()}
+      // no Add IPTV / OTT cards and no Combo recharge here: all of it is in the internet
+      // account's Recharge window
+    />
+  ) : null;
+  // the customer's online recharge, at the bottom of a details page (not only on the accounts page)
+  const onlineBottom = activeCustomer && activeAccountSel ? (
+    <OnlineRechargeBox customer={activeCustomer} readOnly={viewOnlyAdmin} canOnlineAccess={can(user, 'internet.online_access', 'edit')} />
+  ) : null;
 
   // Detail screen back -> account cards
   // back on the list (button or browser back) after a sync changed something: reload it quietly
@@ -2182,7 +2553,19 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     }
   }, [activeCustomerId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // the accounts page (all cards with their actions)
+  const showAllAccounts = () => {
+    setActiveAccountSel(null);
+    if (typeof window !== 'undefined' && activeCustomerId !== null) {
+      window.location.hash = buildListHash([`sub_id=${activeCustomerId}`, ...ottParam()]);
+    }
+  };
+
   const handleCloseSubscriberScreen = () => {
+    if (backGoesToList()) {
+      handleCloseCustomerOverview(); // opened from the list: straight back to it
+      return;
+    }
     setActiveAccountSel(null);
     if (typeof window !== 'undefined' && activeCustomerId !== null) {
       window.location.hash = buildListHash([`sub_id=${activeCustomerId}`, ...ottParam()]);
@@ -2252,6 +2635,23 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     );
   }
 
+  // username / STB clicked in the list: its details open as soon as the accounts are loaded —
+  // meanwhile a loading page, not the accounts page (which would flash for a second)
+  if (activeCustomer && !activeSubProfile && pendingOpen && !activeAccountSel) {
+    return (
+      <ScrollView style={styles.container} contentContainerStyle={[styles.content, { paddingHorizontal: isMobile ? 12 : 24, paddingVertical: isMobile ? 14 : 24, width: '100%' }]}>
+        <TouchableOpacity style={[styles.backBtn, { marginBottom: isMobile ? 8 : 12 }]} onPress={() => { setPendingOpen(null); handleCloseCustomerOverview(); }}>
+          <Feather name="arrow-left" size={16} color={COLORS.textMain} />
+          <Text style={styles.backBtnText}>Back to list</Text>
+        </TouchableOpacity>
+        <View style={{ backgroundColor: '#ffffff', borderRadius: 14, borderWidth: 1, borderColor: 'rgba(0,0,0,0.08)', padding: 28, alignItems: 'center', gap: 10 }}>
+          <ActivityIndicator color="#10b981" />
+          <Text style={{ fontSize: 13.5, color: '#475569', fontWeight: '600' }}>Opening {pendingOpen.kind === 'iptv' ? 'the STB' : 'the account'}…</Text>
+        </View>
+      </ScrollView>
+    );
+  }
+
   if (activeCustomer && !activeSubProfile) {
     return (
       <>
@@ -2263,18 +2663,18 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         onRefresh={() => syncAllAccountsOf(activeCustomerId)}
         // a staff role without a permission gets no handler = no button (staffAccess.js)
         onInternetRecharge={canAny(user, [['internet.recharge'], ['internet.advance_renewal']]) ? openInternetRecharge : null}
+        onChangePlan={canAny(user, [['internet.recharge'], ['combo.recharge']]) ? (acc) => openChangePlan(acc) : null}
         onIptvRecharge={can(user, 'iptv.recharge') ? openIptvRecharge : null}
         onRecheck={canAny(user, [['internet.recharge'], ['internet.advance_renewal'], ['internet.bulk_renew'], ['iptv.recharge'], ['ott.recharge'], ['combo.recharge']]) ? (acc) => runRecheck(acc, acc.internet_id ? 'internet' : acc.subscriber_id ? 'ott' : 'iptv') : null}
         onOttRecharge={can(user, 'ott.recharge') ? openOttRecharge : null}
         onOttDeactivate={can(user, 'ott.deactivate') ? deactivateOtt : null}
-        onAddOtt={can(user, 'ott.customers', 'add') ? (c) => setAddOttFor(c) : null}
         onVerify={can(user, 'internet.aadhaar') ? (acc) => setVerifyReq(acc) : null}
         onVerifyCustomer={can(user, 'internet.verify') ? (acc) => setVerifyCustReq(acc) : null}
         onBack={handleCloseCustomerOverview}
         onOpenDetails={handleOpenAccountDetails}
         onModifyMobile={can(user, 'internet.profile', 'edit') ? (c) => { setModifyMobileCust(c); setNewMobileVal(c?.mobile || ''); } : null}
-        onAddIptv={can(user, 'iptv.customers', 'add') ? handleAddIptvForCustomer : null}
-        onComboRecharge={can(user, 'combo.recharge') ? (c) => setComboRechargeFor(c) : null}
+        autoAddIptv={autoAddIptv}
+        onAutoAddDone={() => setAutoAddIptv(false)}
         onUnlinkIptv={canLinkIptv ? async (raw) => {
           const res = await OneBssApi.iptvUnlink(raw.id, activeCustomer.cust_id);
           if (!res.ok) {
@@ -2288,6 +2688,12 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         // admins (super distributor / distributor / sub distributor) only view customers
         readOnly={limitedStaff || String(user?.role || user?.account_role || '').toLowerCase().replace(/[\s_-]+/g, '') === 'admin'}
         operatorNames={Object.fromEntries((operators || []).map((o) => [String(o.partner_id), o.partner_name]))}
+        canRename={can(user, 'iptv.device_name', 'edit')}
+        canMerge={can(user, 'internet.merge')}
+        canOnlineAccess={can(user, 'internet.online_access', 'edit')}
+        canAppLogin={can(user, 'internet.customer_login', 'view')}
+        canAppLoginEdit={can(user, 'internet.customer_login', 'edit')}
+        canLocation={can(user, 'internet.location', 'edit')}
       />
       {accountActionModals}
       </>
@@ -2306,8 +2712,13 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           accountIndex={activeAccountSel.index}
           operatorName={String(iptvAcc.partner_id) === String(user?.partner_id) ? user?.partner_name : ''}
           onBack={handleCloseSubscriberScreen}
+          backLabel={backGoesToList() ? 'Back to list' : 'Back to Accounts'}
+          topSlot={accountStrip}
+          bottomSlot={onlineBottom}
           onOpenRecharge={() => openIptvRecharge(iptvAcc)}
+          onCancelRecharge={() => runCancelRecharge(iptvAcc, 'iptv', false)}
           onDeviceNameSaved={() => fetchCustomerDetails(activeCustomerId, true)}
+          canRename={can(user, 'iptv.device_name', 'edit')}
           readOnly={limitedStaff || String(user?.role || user?.account_role || '').toLowerCase().replace(/[\s_-]+/g, '') === 'admin'}
           onSync={async () => {
             await handleIptvCustomerDetailSync({ id: `iptv_${iptvAcc.id}`, mobile: activeCustomer.mobile, name: activeCustomer.full_name });
@@ -2326,24 +2737,36 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     // (internet_account_kyc). The account page shows that account's verification; the customer's
     // photo / documents only when no other account of the customer has its own.
     const acctKyc = currentInternetAccount?.kyc || null;
-    const otherAccountKyc = (activeCustomer?.internet_accounts || []).some((a) => a !== currentInternetAccount && a?.kyc);
-    const useCustomerKyc = !acctKyc && !otherAccountKyc;
+    // the account's own documents, saved on its internet_users row (kyc_* columns)
+    const own = currentInternetAccount || {};
+    const ownDocs = [
+      own.kyc_photo_url ? { key: 'kyc_photo', label: 'Customer Photo', url: own.kyc_photo_url } : null,
+      own.kyc_xml_url ? { key: 'kyc_xml', label: 'Aadhaar XML', url: own.kyc_xml_url } : null,
+      own.kyc_pdf_url ? { key: 'kyc_pdf', label: 'Aadhaar PDF', url: own.kyc_pdf_url } : null,
+      own.kyc_id_front_url ? { key: 'kyc_id_front', label: 'ID Proof (front)', url: own.kyc_id_front_url } : null,
+      own.kyc_id_back_url ? { key: 'kyc_id_back', label: 'ID Proof (back)', url: own.kyc_id_back_url } : null,
+    ].filter(Boolean);
+    const hasOwn = (a) => !!(a?.kyc || a?.kyc_photo_url || a?.kyc_xml_url || a?.kyc_pdf_url || a?.kyc_id_front_url);
+    const otherAccountKyc = (activeCustomer?.internet_accounts || []).some((a) => a !== currentInternetAccount && hasOwn(a));
+    const useCustomerKyc = !hasOwn(currentInternetAccount) && !otherAccountKyc;
     const accountPhoto = currentInternetAccount
-      ? (acctKyc?.photo_url || (useCustomerKyc ? activeCustomer?.profile_image : null))
+      ? (own.kyc_photo_url || acctKyc?.photo_url || (useCustomerKyc ? activeCustomer?.profile_image : null))
       : activeCustomer?.profile_image;
-    const accountPersonName = (currentInternetAccount && (acctKyc?.full_name || currentInternetAccount.account_name))
+    const accountPersonName = (currentInternetAccount && (own.kyc_name || acctKyc?.full_name || currentInternetAccount.account_name))
       || activeSubProfile.full_name || activeSubProfile.name;
     const accountDocsCustomer = !currentInternetAccount ? activeCustomer : {
       ...(activeCustomer || {}),
       aadhar_verified: isAadhaarVerified(currentInternetAccount),
       verification_channel: acctKyc?.channel || (useCustomerKyc ? activeCustomer?.verification_channel : ''),
-      documents: acctKyc
-        ? [
-          acctKyc.photo_url ? { key: 'kyc_photo', label: 'Customer Photo (Aadhaar)', url: acctKyc.photo_url } : null,
-          acctKyc.xml_url ? { key: 'kyc_xml', label: 'Aadhaar XML', url: acctKyc.xml_url } : null,
-          acctKyc.pdf_url ? { key: 'kyc_pdf', label: 'Aadhaar PDF', url: acctKyc.pdf_url } : null,
-        ].filter(Boolean)
-        : useCustomerKyc ? (activeCustomer?.documents || []) : [],
+      documents: ownDocs.length
+        ? ownDocs
+        : acctKyc
+          ? [
+            acctKyc.photo_url ? { key: 'kyc_photo', label: 'Customer Photo (Aadhaar)', url: acctKyc.photo_url } : null,
+            acctKyc.xml_url ? { key: 'kyc_xml', label: 'Aadhaar XML', url: acctKyc.xml_url } : null,
+            acctKyc.pdf_url ? { key: 'kyc_pdf', label: 'Aadhaar PDF', url: acctKyc.pdf_url } : null,
+          ].filter(Boolean)
+          : useCustomerKyc ? (activeCustomer?.documents || []) : [],
     };
     const isOnline = onlineOverride !== null && activeAccountSel?.kind === 'internet' ? onlineOverride : (activeSubProfile.online === 'ONLINE' || activeSubProfile.isOnline);
     const isAccountActive = (activeSubProfile.status || activeSubProfile.status_text || '').toLowerCase() === 'active';
@@ -2358,6 +2781,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       { id: 'auth', label: 'Authentication Logs', short: 'Auth logs', icon: 'shield', disabled: !currentInternetAccount },
       { id: 'onu', label: 'ONU Details', short: 'ONU', icon: 'hard-drive', disabled: !currentInternetAccount },
       { id: 'complaints', label: 'Complaints', short: 'Tickets', icon: 'alert-circle', disabled: !currentInternetAccount },
+      { id: 'transactions', label: 'Renewal History', short: 'Renewals', icon: 'repeat', disabled: !currentInternetAccount },
       ...(canSeeDocuments ? [{ id: 'documents', label: 'Documents', short: 'Docs', icon: 'file-text' }] : []),
     ].filter((t) => ( // staff: only the tabs its role allows
       t.id === 'password' ? can(user, 'internet.password', 'view')
@@ -2391,8 +2815,10 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         {/* BACK TO SUBSCRIBERS LIST BUTTON */}
         <TouchableOpacity style={[styles.backBtn, { marginBottom: isMobile ? 8 : 12 }]} onPress={handleCloseSubscriberScreen}>
           <Feather name="arrow-left" size={16} color={COLORS.textMain} />
-          <Text style={styles.backBtnText}>{activeCustomer ? 'Back to Accounts' : 'Back to Subscribers List'}</Text>
+          <Text style={styles.backBtnText}>{activeCustomer && !backGoesToList() ? 'Back to Accounts' : 'Back to list'}</Text>
         </TouchableOpacity>
+
+        {accountStrip}
 
         {/* TOP SUBSCRIBER IDENTITY HEADER CARD */}
         <View style={{ backgroundColor: '#ffffff', borderRadius: 14, padding: isMobile ? 14 : 20, borderWidth: 1, borderColor: 'rgba(0,0,0,0.08)', marginBottom: isMobile ? 12 : 16, flexDirection: isMobile ? 'column' : 'row', justifyContent: 'space-between', alignItems: isMobile ? 'flex-start' : 'center', gap: isMobile ? 12 : 16 }}>
@@ -2419,6 +2845,17 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
               </View>
               <Text style={{ fontSize: 13, color: '#4b5563', marginTop: 4 }}>Mobile: {activeSubProfile.mobile || '—'}</Text>
               <Text style={{ fontSize: 13, color: '#4b5563', marginTop: 2 }}>Expiry Date: {formatApiDate(activeSubProfile.expiration || activeSubProfile.expiryDate)}</Text>
+              {(() => {
+                // the provider refused the last recharge: say why (Recheck / Change plan / Cancel & refund on the right)
+                const o = currentInternetAccount?.open_recharge;
+                const m = o ? (o.internet?.message || o.iptv?.message || o.ott?.message) : null;
+                return m ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 6, padding: 8, borderRadius: 8, backgroundColor: '#fef2f2', borderWidth: 1, borderColor: '#fecaca', maxWidth: 560 }}>
+                    <Feather name="alert-triangle" size={13} color="#b91c1c" style={{ marginTop: 1 }} />
+                    <Text style={{ flex: 1, fontSize: 12, color: '#b91c1c' }}>Last recharge not done by the provider: {m}</Text>
+                  </View>
+                ) : null;
+              })()}
             </View>
           </View>
 
@@ -2475,32 +2912,61 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                   <Feather name="shield" size={isMobile ? 12 : 14} color="#ffffff" />
                   <Text style={{ fontSize: isMobile ? 12 : 13, fontWeight: '700', color: '#ffffff' }}>Verify Aadhaar</Text>
                 </TouchableOpacity>
-              ) : currentInternetAccount && !currentInternetAccount.open_recharge && currentInternetAccount.combo_lock ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: 360, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: 'rgba(236,72,153,0.08)', borderWidth: 1, borderColor: 'rgba(236,72,153,0.3)' }}>
-                  <Feather name="layers" size={13} color="#be185d" />
-                  <Text style={{ flexShrink: 1, fontSize: 12, fontWeight: '600', color: '#9d174d' }}>
-                    On combo "{currentInternetAccount.combo_lock.combo_name}" till {formatApiDate(currentInternetAccount.combo_lock.until, false)}. Use Combo recharge.
-                  </Text>
-                </View>
+              ) : currentInternetAccount && !currentInternetAccount.open_recharge && currentInternetAccount.plan_in_bss === false
+                && defaultRechargeType({ expiration: currentInternetAccount.expiration }) === 'advance' ? (
+                // running on a package not in our BSS: no Renewal (nothing is booked) — Change plan only
+                null
               ) : !(
-                // staff: an active account needs "Advance renewal", an expired / new one "Recharge"
+                // staff: an active account needs "Renewal", an expired / new one "Recharge"
                 currentInternetAccount?.open_recharge
                   ? canAny(user, [['internet.recharge'], ['internet.advance_renewal'], ['combo.recharge']])
                   : can(user, currentInternetAccount && defaultRechargeType({ expiration: currentInternetAccount.expiration }) === 'advance' ? 'internet.advance_renewal' : 'internet.recharge')
               ) ? null : (
                 <TouchableOpacity
                   style={[{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#f97316', paddingHorizontal: isMobile ? 11 : 16, paddingVertical: isMobile ? 6 : 10, borderRadius: 8 }, !currentInternetAccount && { opacity: 0.5 }]}
-                  onPress={() => currentInternetAccount && openInternetRecharge(currentInternetAccount, defaultRechargeType({ expiration: currentInternetAccount.expiration }) === 'advance')}
+                  onPress={() => currentInternetAccount && openInternetRecharge(currentInternetAccount, defaultRechargeType({ expiration: currentInternetAccount.expiration }) === 'advance', true)}
                   disabled={!currentInternetAccount}
                 >
                   <Feather name={isAccountActive ? 'fast-forward' : 'refresh-cw'} size={isMobile ? 12 : 14} color="#ffffff" />
                   <Text style={{ fontSize: isMobile ? 12 : 13, fontWeight: '700', color: '#ffffff' }}>
                     {currentInternetAccount?.open_recharge
                       ? `Recheck Recharge · ₹${Number(currentInternetAccount.open_recharge.amount || 0).toFixed(2)}`
-                      : currentInternetAccount && defaultRechargeType({ expiration: currentInternetAccount.expiration }) === 'advance' ? 'Advance Renewal' : 'Recharge'}
+                      : currentInternetAccount && defaultRechargeType({ expiration: currentInternetAccount.expiration }) === 'advance' ? 'Renewal' : 'Recharge'}
                   </Text>
                 </TouchableOpacity>
               )}
+              {/* a recharge the provider refused: choose another plan, or cancel and refund */}
+              {currentInternetAccount?.open_recharge && !readOnlyViewer && canAny(user, [['internet.recharge'], ['internet.advance_renewal'], ['combo.recharge']]) ? (
+                <>
+                  <TouchableOpacity
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#0f766e', paddingHorizontal: isMobile ? 11 : 16, paddingVertical: isMobile ? 6 : 10, borderRadius: 8 }}
+                    onPress={() => runCancelRecharge(currentInternetAccount, 'internet', true)}
+                  >
+                    <Feather name="repeat" size={isMobile ? 12 : 14} color="#ffffff" />
+                    <Text style={{ fontSize: isMobile ? 12 : 13, fontWeight: '700', color: '#ffffff' }}>Change plan</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#fff1f2', borderWidth: 1, borderColor: '#fecdd3', paddingHorizontal: isMobile ? 11 : 16, paddingVertical: isMobile ? 5 : 9, borderRadius: 8 }}
+                    onPress={() => runCancelRecharge(currentInternetAccount, 'internet', false)}
+                  >
+                    <Feather name="x-circle" size={isMobile ? 12 : 14} color="#e11d48" />
+                    <Text style={{ fontSize: isMobile ? 12 : 13, fontWeight: '700', color: '#e11d48' }}>Cancel & refund</Text>
+                  </TouchableOpacity>
+                </>
+              ) : null}
+              {/* Change plan: its own button while the account is running */}
+              {currentInternetAccount && !currentInternetAccount.open_recharge && !readOnlyViewer
+                && defaultRechargeType({ expiration: currentInternetAccount.expiration }) === 'advance'
+                && isRadiusVerified(currentInternetAccount) && !aadhaarBlocksRecharge(currentInternetAccount)
+                && canAny(user, [['internet.recharge'], ['combo.recharge']]) ? (
+                <TouchableOpacity
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#0f766e', paddingHorizontal: isMobile ? 11 : 16, paddingVertical: isMobile ? 6 : 10, borderRadius: 8 }}
+                  onPress={() => openChangePlan(currentInternetAccount, true)}
+                >
+                  <Feather name="trending-up" size={isMobile ? 12 : 14} color="#ffffff" />
+                  <Text style={{ fontSize: isMobile ? 12 : 13, fontWeight: '700', color: '#ffffff' }}>Change plan</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           )}
           </View>
@@ -2509,13 +2975,15 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         {/* TABS (vertical on PC, a horizontal scrollable strip on phones) + SELECTED TAB */}
         <View style={{ flexDirection: isMobile ? 'column' : 'row', gap: isMobile ? 12 : 16, alignItems: isMobile ? 'stretch' : 'flex-start' }}>
           {(() => {
+            // while Recharge / Change plan is open in the page no tab is selected; a tab closes it
+            const flowOpen = flowInline && !!(hubFor || changePlanFor || rechargeReq || comboRechargeFor || comboTriFor || comboOttFor || iptvRechargeReq || ottRechargeReq);
             const tabButtons = internetTabs.map((t) => {
-              const on = internetTab === t.id;
+              const on = internetTab === t.id && !flowOpen;
               return (
                 <TouchableOpacity
                   key={t.id}
                   style={[isMobile ? styles.tabItemSm : styles.tabItem, on && styles.tabItemOn, t.disabled && { opacity: 0.4 }]}
-                  onPress={() => !t.disabled && setInternetTab(t.id)}
+                  onPress={() => { if (t.disabled) return; if (flowOpen) leaveFlow(); setInternetTab(t.id); }}
                   disabled={t.disabled}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: on, disabled: !!t.disabled }}
@@ -2538,7 +3006,10 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           })()}
 
           <View style={{ flex: 1, minWidth: 0, gap: 16 }}>
-        {internetTab === 'online' && currentInternetAccount ? (
+        {flowInline && rechargeFlow(true) ? (
+          // Recharge / Change plan inside the page, in place of the account details
+          rechargeFlow(true)
+        ) : internetTab === 'online' && currentInternetAccount ? (
           <OnlineSessionPanel
             internetId={currentInternetAccount.internet_id}
             username={activeSubProfile.username}
@@ -2560,6 +3031,8 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           <AuthLogsModal inline visible internetId={currentInternetAccount.internet_id} username={currentInternetAccount.username} onClose={() => setInternetTab('basic')} />
         ) : internetTab === 'complaints' && currentInternetAccount ? (
           <CustomerComplaintsPanel internetId={currentInternetAccount.internet_id} username={currentInternetAccount.username} user={user} />
+        ) : internetTab === 'transactions' && currentInternetAccount ? (
+          <CustomerTransactionsPanel internetId={currentInternetAccount.internet_id} />
         ) : internetTab === 'onu' && currentInternetAccount ? (
           <CustomerDevicesModal inline visible customer={{ ...currentInternetAccount, full_name: activeSubProfile?.name }} onClose={() => setInternetTab('basic')} />
         ) : internetTab === 'documents' && canSeeDocuments ? (
@@ -2649,6 +3122,33 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
               <Text style={{ fontSize: 15, fontWeight: '700', color: '#000000' }}>Package Details</Text>
             </View>
 
+            {(() => {
+              // on a combo: its Plan and Sub plan (older API: the combo's name)
+              const lock = currentInternetAccount?.combo_lock;
+              if (!lock) return null;
+              const planName = lock.plan_name || String(lock.combo_name || '').replace(/[ _-]*[0-9]+ *(months?|days?|years?)$/i, '').trim() || lock.combo_name;
+              const dm = String(lock.combo_name || '').match(/([0-9]+) *(month|day|year)s?$/i);
+              const subName = lock.sub_name || (dm ? `${dm[1]} ${dm[2][0].toUpperCase()}${dm[2].slice(1).toLowerCase()}${Number(dm[1]) === 1 ? '' : 's'}` : null);
+              return (
+                <View style={{ marginBottom: 14, padding: 12, borderRadius: 10, backgroundColor: '#fff7ed', borderWidth: 1, borderColor: '#fed7aa', gap: 6 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Feather name="layers" size={13} color="#ea580c" />
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#c2410c', letterSpacing: 0.4 }}>COMBO</Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                    <Text style={{ fontSize: 12, color: '#9a3412' }}>Plan</Text>
+                    <Text style={{ flexShrink: 1, textAlign: 'right', fontSize: 13, fontWeight: '800', color: '#0f172a' }}>{planName}</Text>
+                  </View>
+                  {subName ? (
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                      <Text style={{ fontSize: 12, color: '#9a3412' }}>Sub plan</Text>
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#0f172a' }}>{subName}</Text>
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })()}
+
             <View style={{ gap: 12 }}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Text style={{ fontSize: 12, color: '#64748b' }}>Package</Text>
@@ -2685,7 +3185,10 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
 
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Text style={{ fontSize: 12, color: '#64748b' }}>Operator</Text>
-                <Text style={{ fontSize: 13, fontWeight: '600', color: '#000000', flexShrink: 1, textAlign: 'right' }} numberOfLines={1}>{activeSubProfile.partner_name || '—'}</Text>
+                <View style={{ flexShrink: 1, alignItems: 'flex-end' }}>
+                  <Text style={{ fontSize: 13, fontWeight: '600', color: '#000000', textAlign: 'right' }} numberOfLines={2}>{activeSubProfile.partner_company || activeSubProfile.partner_name || '—'}</Text>
+                  {activeSubProfile.partner_username ? <Text style={{ fontSize: 11, color: '#64748b', textAlign: 'right' }} numberOfLines={1}>@{activeSubProfile.partner_username}</Text> : null}
+                </View>
               </View>
             </View>
           </View>
@@ -2759,6 +3262,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         )}
           </View>
         </View>
+        {onlineBottom}
         {accountActionModals}
       </ScrollView>
     );
@@ -2782,31 +3286,79 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         </View>
       ) : null}
 
-      {/* UNIFIED SEARCH CONTROL CARD */}
-      <View style={styles.unifiedControlCard}>
+      {/* UNIFIED SEARCH CONTROL CARD (sticky) */}
+      {/* Only the search stays at the top of the page while the list scrolls (web); the operator
+          filter, buttons and status chips below scroll away */}
+      <View style={[styles.stickySearch, Platform.OS === 'web' ? { position: 'sticky', top: 0 } : null]}>
+            <View style={[styles.searchBox, { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', width: '100%', maxWidth: searchOnly ? 560 : '100%', height: 42, borderRadius: 10, paddingHorizontal: 12, position: 'relative', zIndex: 20000, backgroundColor: '#ffffff', borderColor: '#cbd5e1' }, Platform.OS === 'web' ? { boxShadow: '0 4px 12px -8px rgba(15,23,42,0.35)' } : null]}>
+              <Feather name="search" size={15} color={COLORS.textDim} />
+              <TextInput
+                style={styles.searchInput}
+                placeholder={searchOnly
+                  ? 'Full mobile, email, username or name (3+ letters)'
+                  : viewMode === 'iptv'
+                    ? 'Search STB / VC number, Pioneer ID, name, mobile, operator...'
+                    : 'Search username, mobile, name, email, account ID, operator...'}
+                value={searchQuery}
+                onChangeText={(t) => { setSearchQuery(t); setSearchFocus(true); }}
+                onFocus={() => setSearchFocus(true)}
+                onBlur={() => setTimeout(() => setSearchFocus(false), 180)}
+                onKeyPress={(e) => { if (e?.nativeEvent?.key === 'Escape') setSearchFocus(false); }}
+                onSubmitEditing={() => { setDebouncedSearch(searchQuery.trim()); setSearchFocus(false); }}
+                placeholderTextColor={COLORS.textDim}
+              />
+              {searchQuery ? (
+                <TouchableOpacity onPress={() => { setSearchQuery(''); setDebouncedSearch(''); }} style={{ padding: 2 }} title="Clear search">
+                  <Feather name="x" size={14} color={COLORS.textDim} />
+                </TouchableOpacity>
+              ) : null}
+              {/* Suggestions while typing (the list below updates too): open an account directly */}
+              {searchFocus && searchQuery.trim().length >= 2 ? (
+                <View style={styles.suggestBox}>
+                  {loadingData || debouncedSearch !== searchQuery.trim() ? (
+                    <View style={styles.suggestEmpty}><ActivityIndicator size="small" color={COLORS.primary} /><Text style={styles.suggestMuted}>Searching…</Text></View>
+                  ) : !paginatedCustomers.length ? (
+                    <View style={styles.suggestEmpty}><Feather name="search" size={14} color="#94a3b8" /><Text style={styles.suggestMuted}>No {viewMode === 'iptv' ? 'set-top box' : 'account'} matches “{searchQuery.trim()}”</Text></View>
+                  ) : (
+                    <>
+                      {paginatedCustomers.slice(0, 8).map((c, i) => {
+                        const iptvRow = viewMode === 'iptv';
+                        const b = STATUS_BADGE[c.status_key] || STATUS_BADGE.other;
+                        const title = iptvRow ? (c.stb_box || c.pioneer_stb_id || `IPTV #${c.iptv_id}`) : (c.username || '—');
+                        return (
+                          <Pressable
+                            key={`${c.id || c.internet_id || c.iptv_id || i}`}
+                            // onPressIn: before the search box loses focus and closes this list
+                            onPressIn={() => { setSearchFocus(false); handleOpenSubscriberScreen(c); }}
+                            style={({ hovered }) => [styles.suggestRow, hovered && { backgroundColor: '#f1f5f9' }]}
+                          >
+                            <PersonAvatar photo={c.photo || null} name={c.full_name || c.name || title} accent={iptvRow ? '#7c3aed' : COLORS.primary} size={30} />
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text style={styles.suggestTitle} numberOfLines={1}>{title}</Text>
+                              <Text style={styles.suggestMuted} numberOfLines={1}>{[c.full_name || c.name, c.mobile, c.partner_name].filter(Boolean).join(' · ')}</Text>
+                            </View>
+                            <View style={[styles.suggestPill, { backgroundColor: b.bg }]}>
+                              <Text style={[styles.suggestPillText, { color: b.fg }]} numberOfLines={1}>{b.label === '—' ? (c.status_text || '—') : b.label}</Text>
+                            </View>
+                          </Pressable>
+                        );
+                      })}
+                      <Pressable onPressIn={() => setSearchFocus(false)} style={({ hovered }) => [styles.suggestAll, hovered && { backgroundColor: '#f8fafc' }]}>
+                        <Feather name="list" size={13} color={COLORS.primary} />
+                        <Text style={styles.suggestAllText}>
+                          {listTotal > 8 ? `Show all ${listTotal} results in the list` : 'Show the results in the list'}
+                        </Text>
+                      </Pressable>
+                    </>
+                  )}
+                </View>
+              ) : null}
+            </View>
+      </View>
+
+      <View style={[styles.unifiedControlCard, { zIndex: 40 }]}>
         {/* Search Bar, Operator Filter & Add Customer Button */}
         <View style={[styles.topControlRow, { gap: 10, flexWrap: 'wrap', alignItems: 'center' }]}>
-          <View style={[styles.searchBox, { width: isMobile || searchOnly ? '100%' : 260, maxWidth: searchOnly ? 560 : '100%' }]}>
-            <Feather name="search" size={15} color={COLORS.textDim} />
-            <TextInput
-              style={styles.searchInput}
-              placeholder={searchOnly
-                ? 'Full mobile, email, username or name (3+ letters)'
-                : viewMode === 'iptv'
-                  ? 'Search STB / VC number, Pioneer ID, name, mobile, operator...'
-                  : 'Search username, mobile, name, email, account ID, operator...'}
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              onSubmitEditing={() => setDebouncedSearch(searchQuery.trim())}
-              placeholderTextColor={COLORS.textDim}
-            />
-            {searchQuery ? (
-              <TouchableOpacity onPress={() => { setSearchQuery(''); setDebouncedSearch(''); }} style={{ padding: 2 }} title="Clear search">
-                <Feather name="x" size={14} color={COLORS.textDim} />
-              </TouchableOpacity>
-            ) : null}
-          </View>
-
           {(isSuperAdmin(user) || (user?.account_role || user?.role || '').toLowerCase() === 'admin') && operators.length > 0 && (
             <View style={{ position: 'relative', zIndex: 10000 }}>
               <TouchableOpacity
@@ -2869,7 +3421,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                       top: 44,
                       left: isMobile ? 0 : undefined,
                       right: isMobile ? undefined : 0,
-                      width: isMobile ? 260 : 280,
+                      width: isMobile ? Math.min(340, width - 40) : 380,
                       backgroundColor: '#ffffff',
                       borderRadius: 10,
                       borderWidth: 1,
@@ -2904,7 +3456,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                           paddingVertical: 0,
                           outline: 'none',
                         }}
-                        placeholder="Search operator..."
+                        placeholder="Search operator or company..."
                         placeholderTextColor="#94a3b8"
                         value={operatorSearchQuery}
                         onChangeText={setOperatorSearchQuery}
@@ -2976,7 +3528,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                                 setOperatorSearchQuery('');
                               }}
                             >
-                              <View style={{ flex: 1, paddingRight: 8 }}>
+                              <View style={{ flex: 1, paddingRight: 8, minWidth: 0 }}>
                                 <Text
                                   style={{
                                     fontSize: 13,
@@ -2986,12 +3538,10 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                                   numberOfLines={1}
                                 >
                                   #{opId} - {opName}
+                                  {opCompany(op) ? (
+                                    <Text style={{ fontWeight: '500', color: isSelected ? '#3b82f6' : '#64748b' }}>{`  ·  ${opCompany(op)}`}</Text>
+                                  ) : null}
                                 </Text>
-                                {op.company_name && op.company_name !== op.partner_name ? (
-                                  <Text style={{ fontSize: 11, color: '#64748b' }} numberOfLines={1}>
-                                    {op.company_name}
-                                  </Text>
-                                ) : null}
                               </View>
                               {isSelected && <Feather name="check" size={14} color="#2563eb" />}
                             </TouchableOpacity>
@@ -3014,7 +3564,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
 
 
           {/* IPTV: import customers from the Pioneer export (super admin, or an operator for itself) */}
-          {viewMode === 'iptv' && (isSuperAdmin(user) || (isOperatorRole && ownServices?.iptv !== false)) ? (
+          {viewMode === 'iptv' && can(user, 'iptv.import') && (isSuperAdmin(user) || (isOperatorRole && ownServices?.iptv !== false)) ? (
             <TouchableOpacity style={[styles.addCustomerHeaderBtn, { backgroundColor: '#7c3aed' }]} onPress={() => setShowIptvImport(true)}>
               <Feather name="upload" size={14} color="#ffffff" />
               <Text style={styles.addCustomerHeaderBtnText}>Import Excel / CSV</Text>
@@ -3046,7 +3596,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
             onLinked={() => loadCustomerDataFromApi()}
           />
 
-          {viewMode !== 'iptv' && canAny(user, [['internet.bulk_renew'], ['internet.migrate']]) ? (
+          {viewMode !== 'iptv' && !isMidDistributor && canAny(user, [['internet.bulk_renew'], ['internet.migrate']]) ? (
             <TouchableOpacity
               style={[styles.addCustomerHeaderBtn, { backgroundColor: '#1d4ed8' }, !bulkRows.length && { opacity: 0.6 }]}
               onPress={() => (bulkRows.length ? setBulkMenu(true) : toast.info('Tick the customers first (the box at the start of each row).'))}
@@ -3216,11 +3766,12 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                       titleColor={isIptv ? '#6d28d9' : tone}
                       strike={cust.status_key === 'disabled'}
                       subtitle={cust.full_name || cust.name}
+                      photo={cust.photo || null}
                       accent={isIptv ? '#7c3aed' : tone}
                       online={isIptv ? undefined : !!cust.isOnline}
                       status={{ label: badge.label === '—' ? (cust.status_text || '—') : badge.label, bg: badge.bg, fg: badge.fg, dot: badge.dot }}
                       selected={isSelected}
-                      onSelect={!isIptv && !limitedStaff ? () => bulkPick(cust) : undefined}
+                      onSelect={!isIptv && !limitedStaff && !isMidDistributor ? () => bulkPick(cust) : undefined}
                       onOpen={() => handleOpenSubscriberScreen(cust)}
                       openLabel="View"
                       cells={[
@@ -3234,6 +3785,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                           label: 'Mobile',
                           value: cust.mobile,
                           valueColor: '#1d4ed8',
+                          extra: !isIptv ? <VerifyBadge verified={checkIsAadhaarVerified(cust)} onVerify={() => setVerifyAadhaarCust(cust)} /> : null,
                           onCopy: mobileNum ? () => {
                             if (typeof navigator !== 'undefined' && navigator.clipboard) { navigator.clipboard.writeText(mobileNum); toast.success('Mobile number copied'); }
                           } : undefined,
@@ -3242,9 +3794,6 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                           ? { label: 'Branch', value: cust.branch_name, sub: cust.registered_on ? `Reg. ${formatApiDate(cust.registered_on, false)}` : null }
                           : { label: 'Operator', value: operatorName, sub: cust.branch_name ? `Branch: ${cust.branch_name}` : null },
                       ]}
-                      badge={!isIptv ? (
-                        <VerifyBadge verified={checkIsAadhaarVerified(cust)} onVerify={() => setVerifyAadhaarCust(cust)} />
-                      ) : null}
                       actions={[
                         mobileNum ? { icon: 'phone', label: 'Call', color: '#2563eb', onPress: () => {
                           if (typeof window !== 'undefined') window.location.href = `tel:${mobileNum}`; else Linking.openURL(`tel:${mobileNum}`);
@@ -3271,7 +3820,6 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                   <View style={IPTV_COLS.name}><Text style={styles.th} numberOfLines={1}>Full Name</Text></View>
                   <View style={IPTV_COLS.mobile}><Text style={styles.th} numberOfLines={1}>Mobile</Text></View>
                   {!isOperatorRole ? <View style={IPTV_COLS.operator}><Text style={styles.th} numberOfLines={1}>Operator</Text></View> : null}
-                  {!isOperatorRole ? <View style={IPTV_COLS.partner}><Text style={styles.th} numberOfLines={1}>Partner</Text></View> : null}
                   <View style={IPTV_COLS.branch}><Text style={styles.th} numberOfLines={1}>Branch</Text></View>
                   <View style={IPTV_COLS.plan}><Text style={styles.th} numberOfLines={1}>Package</Text></View>
                 </>
@@ -3280,7 +3828,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                   <TouchableOpacity
                     style={INT_COLS.check}
                     title="Tick all on this page"
-                    disabled={limitedStaff}
+                    disabled={limitedStaff || isMidDistributor}
                     onPress={() => {
                       const pageRows = paginatedCustomers.filter((c) => c.internet_id !== undefined && c.internet_id !== null);
                       const allOn = pageRows.length > 0 && pageRows.every((c) => bulkSel[c.internet_id]);
@@ -3294,7 +3842,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                       });
                     }}
                   >
-                    {limitedStaff ? null : (() => {
+                    {limitedStaff || isMidDistributor ? null : (() => {
                       const pageRows = paginatedCustomers.filter((c) => c.internet_id !== undefined && c.internet_id !== null);
                       const n = pageRows.filter((c) => bulkSel[c.internet_id]).length;
                       return <Feather name={n && n === pageRows.length ? 'check-square' : n ? 'minus-square' : 'square'} size={16} color="#1d4ed8" />;
@@ -3306,7 +3854,6 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                   <View style={INT_COLS.mobile}><Text style={styles.th} numberOfLines={1}>Mobile</Text></View>
                   <View style={INT_COLS.aadhaar}><Text style={styles.th} numberOfLines={1}>Aadhaar</Text></View>
                   {!isOperatorRole ? <View style={INT_COLS.operator}><Text style={styles.th} numberOfLines={1}>Operator</Text></View> : null}
-                  {!isOperatorRole ? <View style={INT_COLS.partner}><Text style={styles.th} numberOfLines={1}>Partner</Text></View> : null}
                   <View style={INT_COLS.branch}><Text style={styles.th} numberOfLines={1}>Branch</Text></View>
                   <View style={INT_COLS.plan}><Text style={styles.th} numberOfLines={1}>Plan</Text></View>
                 </>
@@ -3356,12 +3903,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                   </FilterCell>
                   {!isOperatorRole ? (
                     <FilterCell style={IPTV_COLS.operator}>
-                      <ColSelect value={selectedOperatorId} options={operatorFilterOptions} onChange={(v) => setSelectedOperatorId(v ? String(v) : '')} placeholder="Operator" allLabel="All operators" />
-                    </FilterCell>
-                  ) : null}
-                  {!isOperatorRole ? (
-                    <FilterCell style={IPTV_COLS.partner}>
-                      <ColSelect value={colFilters.partner} options={listFacets.partners} onChange={(v) => setColFilter('partner', v ? String(v) : '')} placeholder="Partner" allLabel="All partners" searchable />
+                      <ColSelect value={selectedOperatorId} options={operatorFilterOptions} onChange={(v) => setSelectedOperatorId(v ? String(v) : '')} placeholder="Operator" allLabel="All operators" searchable />
                     </FilterCell>
                   ) : null}
                   <FilterCell style={IPTV_COLS.branch}>
@@ -3403,12 +3945,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                   </FilterCell>
                   {!isOperatorRole ? (
                     <FilterCell style={INT_COLS.operator}>
-                      <ColSelect value={selectedOperatorId} options={operatorFilterOptions} onChange={(v) => setSelectedOperatorId(v ? String(v) : '')} placeholder="Operator" allLabel="All operators" />
-                    </FilterCell>
-                  ) : null}
-                  {!isOperatorRole ? (
-                    <FilterCell style={INT_COLS.partner}>
-                      <ColSelect value={colFilters.partner} options={listFacets.partners} onChange={(v) => setColFilter('partner', v ? String(v) : '')} placeholder="Partner" allLabel="All partners" searchable />
+                      <ColSelect value={selectedOperatorId} options={operatorFilterOptions} onChange={(v) => setSelectedOperatorId(v ? String(v) : '')} placeholder="Operator" allLabel="All operators" searchable />
                     </FilterCell>
                   ) : null}
                   <FilterCell style={INT_COLS.branch}>
@@ -3577,22 +4114,18 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                       <View style={IPTV_COLS.status}>{statusPill}</View>
 
                       {/* Full Name */}
-                      <View style={IPTV_COLS.name}>
-                        <Text style={styles.tdText} numberOfLines={2}>{cust.full_name || '—'}</Text>
+                      <View style={[IPTV_COLS.name, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}>
+                        <PersonAvatar photo={cust.photo || null} name={cust.full_name || stb} accent="#7c3aed" size={30} />
+                        <Text style={[styles.tdText, { flex: 1, minWidth: 0 }]} numberOfLines={2}>{cust.full_name || '—'}</Text>
                       </View>
 
                       {mobileCell(IPTV_COLS.mobile)}
 
-                      {/* Operator / Branch (not shown to operators — it is always them) */}
+                      {/* Operator: company name, its login username under it (not shown to operators — it is always them) */}
                       {!isOperatorRole ? (
                         <View style={IPTV_COLS.operator}>
                           <Text style={styles.tdText} numberOfLines={2}>{cust.company_name || cust.partner_name || '—'}</Text>
-                        </View>
-                      ) : null}
-                      {/* Partner: the operator's login username */}
-                      {!isOperatorRole ? (
-                        <View style={IPTV_COLS.partner}>
-                          <Text style={[styles.tdText, { color: '#475569' }]} numberOfLines={1}>{cust.partner_username || '—'}</Text>
+                          {cust.partner_username ? <Text style={styles.tdSub} numberOfLines={1}>{cust.partner_username}</Text> : null}
                         </View>
                       ) : null}
 
@@ -3634,8 +4167,8 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
 
                 return (
                   <View key={intRowKey} style={[styles.tr, bulkSel[cust.internet_id] && { backgroundColor: '#eff6ff' }]}>
-                    <TouchableOpacity style={INT_COLS.check} disabled={limitedStaff} onPress={() => bulkPick(cust)}>
-                      {limitedStaff ? null : <Feather name={bulkSel[cust.internet_id] ? 'check-square' : 'square'} size={16} color={bulkSel[cust.internet_id] ? '#1d4ed8' : '#94a3b8'} />}
+                    <TouchableOpacity style={INT_COLS.check} disabled={limitedStaff || isMidDistributor} onPress={() => bulkPick(cust)}>
+                      {limitedStaff || isMidDistributor ? null : <Feather name={bulkSel[cust.internet_id] ? 'check-square' : 'square'} size={16} color={bulkSel[cust.internet_id] ? '#1d4ed8' : '#94a3b8'} />}
                     </TouchableOpacity>
                     {/* Username */}
                     <View style={INT_COLS.username}>
@@ -3664,25 +4197,19 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                     </View>
 
                     {/* Full Name */}
-                    <View style={INT_COLS.name}>
-                      <Text style={styles.tdText} numberOfLines={2}>{cust.full_name || cust.name || '—'}</Text>
+                    <View style={[INT_COLS.name, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}>
+                      <PersonAvatar photo={cust.photo || null} name={cust.full_name || cust.name || cust.username} accent={usernameColor || COLORS.primary} size={30} />
+                      <Text style={[styles.tdText, { flex: 1, minWidth: 0 }]} numberOfLines={2}>{cust.full_name || cust.name || '—'}</Text>
                     </View>
 
                     {mobileCell(INT_COLS.mobile)}
                     {aadhaarCell(INT_COLS.aadhaar)}
 
-                    {/* Operator (not shown to operators — it is always them) */}
+                    {/* Operator: company name, its login username under it (not shown to operators — it is always them) */}
                     {!isOperatorRole ? (
                       <View style={INT_COLS.operator}>
-                        {/* the operator's company name */}
                         <Text style={styles.tdText} numberOfLines={2}>{cust.company_name || cust.partner_name || '—'}</Text>
-                      </View>
-                    ) : null}
-
-                    {/* Partner: the operator's login username */}
-                    {!isOperatorRole ? (
-                      <View style={INT_COLS.partner}>
-                        <Text style={[styles.tdText, { color: '#475569' }]} numberOfLines={1}>{cust.partner_username || '—'}</Text>
+                        {cust.partner_username ? <Text style={styles.tdSub} numberOfLines={1}>{cust.partner_username}</Text> : null}
                       </View>
                     ) : null}
 
@@ -3820,6 +4347,22 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   toastText: { color: COLORS.accentEmerald, fontSize: 13, fontWeight: '700' },
+  stickySearch: {
+    zIndex: 60, paddingVertical: 8, marginTop: -8, marginBottom: 6, backgroundColor: COLORS.bgPrimary,
+  },
+  suggestBox: {
+    position: 'absolute', top: '100%', left: 0, marginTop: 6, width: 440, maxWidth: '92vw', backgroundColor: '#ffffff',
+    borderRadius: 12, borderWidth: 1, borderColor: '#cbd5e1', paddingVertical: 6, zIndex: 30000,
+    ...(Platform.OS === 'web' ? { boxShadow: '0 16px 40px -12px rgba(15,23,42,0.35)' } : { elevation: 8 }),
+  },
+  suggestRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 8, ...(Platform.OS === 'web' ? { cursor: 'pointer' } : null) },
+  suggestTitle: { fontSize: 13.5, fontWeight: '700', color: '#0f172a' },
+  suggestMuted: { fontSize: 12, color: '#64748b' },
+  suggestPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, maxWidth: 90 },
+  suggestPillText: { fontSize: 10, fontWeight: '800', textTransform: 'uppercase' },
+  suggestEmpty: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 12 },
+  suggestAll: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 9, borderTopWidth: 1, borderTopColor: '#f1f5f9', marginTop: 4, ...(Platform.OS === 'web' ? { cursor: 'pointer' } : null) },
+  suggestAllText: { fontSize: 12.5, fontWeight: '700', color: COLORS.primary },
   unifiedControlCard: {
     backgroundColor: '#ffffff',
     borderWidth: 1,

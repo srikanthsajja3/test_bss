@@ -1,14 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, TextInput, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from '../toast/toast';
 import { OneBssApi } from '../../services/oneBssApi';
 import { isStaffUser } from '../../services/staffAccess';
 import { ModalShell, Btn, Note } from '../internet/shared';
 
 const FIELDS = [
   { key: 'partner_name', label: 'Your name', icon: 'user', max: 100 },
-  { key: 'company_name', label: 'Company name', icon: 'briefcase', max: 150 },
   { key: 'partner_mobile', label: 'Mobile number', icon: 'phone', max: 10, keyboard: 'phone-pad' },
   { key: 'partner_email', label: 'Email', icon: 'mail', max: 100, keyboard: 'email-address' },
   { key: 'partner_region', label: 'Region', icon: 'map-pin', max: 150 },

@@ -45,7 +45,9 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { OneBssApi, setApiConfig } from '../services/oneBssApi';
-import { toast } from 'react-toastify';
+import { toast } from '../components/toast/toast';
+import { groupCombos, comboDurationLabel } from '../components/combo/comboGroups';
+import { TagPills, planTags } from '../components/internet/shared';
 
 // ---------------------------------------------------------------------------
 // Config (same timings as the web InternetCustomerForm)
@@ -581,9 +583,12 @@ const Dropdown = ({ items, selected, onSelect, placeholder, disabled, emptyText 
                     close();
                   }}
                 >
-                  <Text style={[styles.dropdownItemText, active && { color: COLORS.primary, fontWeight: '700' }]} numberOfLines={1}>
-                    {it.label}
-                  </Text>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={[styles.dropdownItemText, active && { color: COLORS.primary, fontWeight: '700' }]} numberOfLines={1}>
+                      {it.label}
+                    </Text>
+                    {it.tags ? <TagPills tags={it.tags} /> : it.sub ? <Text style={{ fontSize: 11, color: COLORS.textMuted, marginTop: 1 }} numberOfLines={1}>{it.sub}</Text> : null}
+                  </View>
                   {active ? <Feather name="check" size={14} color={COLORS.primary} /> : null}
                 </TouchableOpacity>
               );
@@ -833,6 +838,101 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
   };
 
   // =========================================================
+  // COMBO PLANS: Internet + IPTV / OTT at sign-up. The internet account takes the combo's
+  // internet package; the IPTV / OTT accounts are made right after it (as in Recharge) and
+  // linked to it. The combo itself is then recharged from the customer's Recharge.
+  // =========================================================
+  const [planMode, setPlanMode] = useState('internet'); // the chosen plan is an internet package / a combo
+  const [planFilter, setPlanFilter] = useState('all'); // All | Internet | Combo chips above the Plan list
+  const [combos, setCombos] = useState([]);
+  const [comboPlanSel, setComboPlanSel] = useState('');
+  const [comboId, setComboId] = useState('');
+  const [signupCheck, setSignupCheck] = useState({ status: 'idle' }); // idle | checking | done | error
+  const [tvBranch, setTvBranch] = useState('');
+  const [tvHasBox, setTvHasBox] = useState(null);
+  const [tvStb, setTvStb] = useState('');
+  const [stbCheck, setStbCheck] = useState({ status: 'idle', message: '' });
+  useEffect(() => {
+    if (!operatorId) return;
+    let alive = true;
+    (async () => {
+      applyToken();
+      try {
+        const res = await OneBssApi.getComboPlans(operatorId, true);
+        if (!alive || !res?.ok || res.data?.success === false) return;
+        const list = (Array.isArray(res.data?.data) ? res.data.data : []).filter((c) => c && c.is_available !== false && c.internet?.sub_plan_id);
+        setCombos(list);
+      } catch (e) {
+        // no combos: internet plans only
+      }
+    })();
+    return () => { alive = false; };
+  }, [operatorId, applyToken]);
+  const comboGroupsList = groupCombos(combos);
+  const comboGroup = comboGroupsList.find((g) => g.key === comboPlanSel) || null;
+  const combo = planMode === 'combo' ? combos.find((c) => String(c.combo_id) === String(comboId)) || null : null;
+  const needIptv = !!combo && combo.combo_type !== 'ott';
+  const needOtt = !!combo && (combo.combo_type === 'ott' || combo.combo_type === 'iptv_ott');
+  const pickCombo = (id) => {
+    const c = combos.find((x) => String(x.combo_id) === String(id));
+    setComboId(String(id));
+    // the internet account takes the combo's internet package / sub plan
+    if (c) {
+      setSelectedPackageId(String(c.internet.plan_id));
+      setSelectedSubPlanId(String(c.internet.sub_plan_id));
+    }
+  };
+  const switchPlanMode = (m) => {
+    setPlanMode(m);
+    setComboPlanSel('');
+    setComboId('');
+    setSelectedPackageId('');
+    setSelectedSubPlanId('');
+  };
+  // the mobile must be new at Pioneer (IPTV) / OTTAggre (OTT)
+  useEffect(() => {
+    if (!combo || (!needIptv && !needOtt) || !/^[0-9]{10}$/.test(mobile)) {
+      setSignupCheck({ status: 'idle' });
+      return undefined;
+    }
+    let alive = true;
+    setSignupCheck({ status: 'checking' });
+    const t = setTimeout(async () => {
+      applyToken();
+      const res = await OneBssApi.comboSignupCheck(operatorId, mobile, needIptv, needOtt);
+      if (!alive) return;
+      if (!res?.ok || res.data?.success === false) {
+        setSignupCheck({ status: 'error', message: errMsg(res, 'Could not check the mobile right now') });
+        return;
+      }
+      setSignupCheck({ status: 'done', iptv: res.data.iptv, ott: res.data.ott });
+      const br = res.data.iptv?.branches || [];
+      setTvBranch((cur) => (cur && br.some((b) => b.branch_code === cur) ? cur : br.length === 1 ? br[0].branch_code : ''));
+    }, 500);
+    return () => { alive = false; clearTimeout(t); };
+  }, [combo?.combo_id, mobile, operatorId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stbLen = signupCheck.iptv?.stb_length || 12;
+  useEffect(() => {
+    if (!needIptv || !tvHasBox || tvStb.length !== stbLen) {
+      setStbCheck({ status: 'idle', message: '' });
+      return undefined;
+    }
+    let alive = true;
+    setStbCheck({ status: 'checking', message: 'Checking the STB with Pioneer…' });
+    (async () => {
+      applyToken();
+      const res = await OneBssApi.comboSignupStb(operatorId, tvStb);
+      if (!alive) return;
+      const ok = !!res?.ok && res.data?.available === true;
+      setStbCheck({ status: ok ? 'ok' : 'bad', message: res?.data?.message || (ok ? 'STB is free' : 'STB is not available') });
+    })();
+    return () => { alive = false; };
+  }, [tvStb, tvHasBox, needIptv, stbLen, operatorId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const comboReady = planMode !== 'combo' || (!!combo
+    && (!needIptv || (signupCheck.status === 'done' && signupCheck.iptv?.allowed && !!tvBranch && tvHasBox !== null && (!tvHasBox || stbCheck.status === 'ok')))
+    && (!needOtt || (signupCheck.status === 'done' && signupCheck.ott?.allowed)));
+
+  // =========================================================
   // CUSTOMER DETAILS (STEP 2)
   // =========================================================
   const [firstName, setFirstName] = useState(existingUser?.name || existingUser?.first_name || '');
@@ -919,6 +1019,7 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
     isEmail(email) &&
     !!selectedPackage &&
     selectedSubPlanId !== '' &&
+    comboReady &&
     (!needsBranch || selectedBranchId !== '');
 
   const step1Hint =
@@ -926,7 +1027,9 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
       ? 'Enter a different username to continue.'
       : usernameCheck.status === 'checking' || usernameCheck.status === 'unchecked'
         ? 'Checking username availability…'
-        : 'Enter username, password, mobile number, email, package and sub-plan to continue.';
+        : planMode === 'combo' && !comboReady
+          ? 'Choose the combo plan and finish its IPTV / OTT setup to continue.'
+          : 'Enter username, password, mobile number, email, package and sub-plan to continue.';
 
   // =========================================================
   // VERIFIED -> prefill STEP 2
@@ -1276,6 +1379,7 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
     if (needsBranch && !selectedBranchId) { toast.error('Please choose the branch for this customer'); return false; }
     if (!selectedPackage) { toast.error('Please select a package'); return false; }
     if (!selectedSubPlanId) { toast.error('Please select a sub-plan'); return false; }
+    if (!comboReady) { toast.error('Finish the combo setup (plan, IPTV / OTT) first'); return false; }
     if (!username.trim() || !password.trim()) { toast.error('Username and password are required'); return false; }
     if (usernameCheck.status === 'taken' || usernameCheck.status === 'invalid') { toast.error(usernameCheck.message || 'Please enter another username'); return false; }
     if (usernameCheck.status === 'checking' || usernameCheck.status === 'unchecked') { checkUsername(); toast.info('Checking the username — try again in a moment'); return false; }
@@ -1353,6 +1457,30 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
         return;
       }
       toast.success('Internet account created successfully');
+      // combo: the IPTV / OTT accounts, made now and linked to the new internet account
+      if (combo && (needIptv || needOtt)) {
+        const internetId = res.data?.internet_account_id;
+        const custId = res.data?.user_id;
+        if (needIptv && internetId) {
+          const r = await OneBssApi.createPendingIptv(internetId, { branch_code: tvBranch, has_box: tvHasBox, stb: tvHasBox ? tvStb : '' });
+          if (r?.ok && r.data?.success !== false) toast.success('IPTV account created');
+          else toast.error(`IPTV account not created: ${errMsg(r, 'try again from the customer\'s Recharge')}`, { autoClose: 12000 });
+        }
+        if (needOtt && custId) {
+          const r = await OneBssApi.addOttCustomer({
+            cust_id: custId,
+            partner_id: operatorId,
+            ...(isEmail(email) ? { email: email.trim() } : {}),
+            ...(firstName.trim() ? { first_name: firstName.trim() } : {}),
+            ...(lastName.trim() ? { last_name: lastName.trim() } : {}),
+            ...(dob ? { dob } : {}),
+            ...(gender === 'male' ? { gender: 'Male' } : gender === 'female' ? { gender: 'Female' } : {}),
+          });
+          if (r?.ok && r.data?.success !== false) toast.success('OTT account created');
+          else toast.error(`OTT account not created: ${errMsg(r, 'add it from the customer\'s Recharge')}${r?.data?.missing ? ` (missing: ${r.data.missing.join(', ')})` : ''}`, { autoClose: 12000 });
+        }
+        toast.info(`Now recharge "${combo.combo_name}" from the customer's Recharge.`, { autoClose: 10000 });
+      }
       onSuccess && onSuccess(res.data);
     } catch (e) {
       toast.error('Server error while adding customer');
@@ -1388,17 +1516,47 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
           />
         </>
       ) : null}
+      {combos.length > 0 && !isIptvMode ? field(
+        <>
+          <Label>PACKAGES</Label>
+          <View style={styles.modeRow}>
+            {[['all', `All ${packages.length + comboGroupsList.length}`, 'grid'], ['internet', `Internet ${packages.length}`, 'wifi'], ['combo', `Combo ${comboGroupsList.length}`, 'layers']].map(([k, l, ic]) => (
+              <TouchableOpacity key={k} disabled={locked} onPress={() => setPlanFilter(k)} style={[styles.modeBtn, planFilter === k && styles.modeBtnOn, locked && { opacity: 0.6 }]}>
+                <Feather name={ic} size={14} color={planFilter === k ? '#fff' : COLORS.textMuted} />
+                <Text style={[styles.modeText, planFilter === k && { color: '#fff' }]}>{l}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </>, true
+      ) : null}
       {field(
         <>
-          <Label>PACKAGE</Label>
+          <Label>PLAN</Label>
           {packagesLoading ? (
             <View style={styles.loadingRow}><ActivityIndicator size="small" color={COLORS.primary} /><Text style={styles.hint}>Loading packages...</Text></View>
           ) : (
             <Dropdown
-              items={packages.map((p) => ({ id: p.id, label: p.name }))}
-              selected={selectedPackageId}
-              onSelect={selectPackage}
-              placeholder="-- Select Package --"
+              items={[
+                ...(planFilter !== 'combo' ? packages.map((p) => ({ id: `i:${p.id}`, label: p.name, tags: ['internet'] })) : []),
+                ...(planFilter !== 'internet' && !isIptvMode ? comboGroupsList.map((g) => ({ id: `c:${g.key}`, label: g.name, tags: planTags('combo', g.combos[0]?.combo_type) })) : []),
+              ]}
+              selected={planMode === 'combo' ? (comboPlanSel ? `c:${comboPlanSel}` : '') : (selectedPackageId ? `i:${selectedPackageId}` : '')}
+              onSelect={(v) => {
+                const key = String(v);
+                if (key.startsWith('c:')) {
+                  setPlanMode('combo');
+                  setComboPlanSel(key.slice(2));
+                  setComboId('');
+                  setSelectedPackageId('');
+                  setSelectedSubPlanId('');
+                } else {
+                  setPlanMode('internet');
+                  setComboPlanSel('');
+                  setComboId('');
+                  selectPackage(key.slice(2));
+                }
+              }}
+              placeholder="-- Select Plan --"
               emptyText="No packages are mapped to this operator"
               disabled={locked}
             />
@@ -1408,17 +1566,106 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
       {field(
         <>
           <Label>SUB PLAN</Label>
-          <Dropdown
-            items={subPlans.map((s) => ({ id: s.id, label: subPlanLabel(s) }))}
-            selected={selectedSubPlanId}
-            onSelect={(id) => setSelectedSubPlanId(String(id))}
-            placeholder={selectedPackage ? '-- Select Sub Plan --' : 'Select a package first'}
-            disabled={locked || !selectedPackage}
-          />
+          {planMode === 'combo' ? (
+            <Dropdown
+              items={(comboGroup?.combos || []).map((c) => ({ id: String(c.combo_id), label: `${comboDurationLabel(c)} — ₹${Number(c.price).toLocaleString('en-IN')}` }))}
+              selected={comboId}
+              onSelect={pickCombo}
+              placeholder={comboGroup ? '-- Select Sub Plan --' : 'Select a plan first'}
+              disabled={locked || !comboGroup}
+            />
+          ) : (
+            <Dropdown
+              items={subPlans.map((s) => ({ id: s.id, label: subPlanLabel(s) }))}
+              selected={selectedSubPlanId}
+              onSelect={(id) => setSelectedSubPlanId(String(id))}
+              placeholder={selectedPackage ? '-- Select Sub Plan --' : 'Select a plan first'}
+              disabled={locked || !selectedPackage}
+            />
+          )}
         </>
       )}
     </>
   );
+
+  // combo: the mobile is checked at Pioneer (IPTV) / OTTAggre (OTT) - shown under the mobile like the username check
+  const renderMobileStatus = () => {
+    if (!combo || (!needIptv && !needOtt) || !/^[0-9]{10}$/.test(mobile)) return null;
+    const chk = signupCheck;
+    const rows = [];
+    if (chk.status === 'checking') rows.push(['checking', 'Checking the mobile for ' + [needIptv && 'IPTV', needOtt && 'OTT'].filter(Boolean).join(' / ') + '…']);
+    else if (chk.status === 'error') rows.push(['error', chk.message]);
+    else if (chk.status === 'done') {
+      if (needIptv && chk.iptv) rows.push([chk.iptv.allowed ? 'ok' : 'bad', chk.iptv.allowed ? 'Mobile is free for IPTV' : chk.iptv.message]);
+      if (needOtt && chk.ott) rows.push([chk.ott.allowed ? 'ok' : 'bad', chk.ott.allowed ? 'Mobile is free for OTT' : chk.ott.message]);
+    }
+    return rows.map(([k, text], i) => (
+      <View key={i} style={styles.usernameStatus}>
+        {k === 'checking' ? <ActivityIndicator size="small" color={COLORS.textMuted} /> : (
+          <Feather name={k === 'ok' ? 'check-circle' : k === 'error' ? 'alert-circle' : 'x-circle'} size={13}
+            color={k === 'ok' ? COLORS.accentEmerald : k === 'error' ? COLORS.accentAmber : COLORS.accentRose} />
+        )}
+        <Text style={[styles.usernameStatusText, { color: k === 'ok' ? COLORS.accentEmerald : k === 'error' ? COLORS.accentAmber : k === 'bad' ? COLORS.accentRose : COLORS.textMuted }]}>{text}</Text>
+      </View>
+    ));
+  };
+
+  // combo with IPTV: the new IPTV account's branch, box and STB (ordinary form fields)
+  const renderIptvFields = (locked) => {
+    if (!needIptv || signupCheck.status !== 'done' || !signupCheck.iptv?.allowed) return null;
+    const stbLine = stbCheck.status === 'idle' ? null : (
+      <View style={styles.usernameStatus}>
+        {stbCheck.status === 'checking' ? <ActivityIndicator size="small" color={COLORS.textMuted} /> : (
+          <Feather name={stbCheck.status === 'ok' ? 'check-circle' : 'x-circle'} size={13} color={stbCheck.status === 'ok' ? COLORS.accentEmerald : COLORS.accentRose} />
+        )}
+        <Text style={[styles.usernameStatusText, { color: stbCheck.status === 'ok' ? COLORS.accentEmerald : stbCheck.status === 'bad' ? COLORS.accentRose : COLORS.textMuted }]}>{stbCheck.message}</Text>
+      </View>
+    );
+    return (
+      <>
+        {field(
+          <>
+            <Label>IPTV BRANCH</Label>
+            <Dropdown
+              items={(signupCheck.iptv.branches || []).map((b) => ({ id: b.branch_code, label: b.branch_name || `Branch ${b.branch_code}` }))}
+              selected={tvBranch}
+              onSelect={(id) => setTvBranch(String(id))}
+              placeholder="-- Select IPTV Branch --"
+              emptyText="No IPTV branch assigned"
+              disabled={locked}
+            />
+          </>
+        )}
+        {field(
+          <>
+            <Label>HAS AN IPTV BOX?</Label>
+            <View style={styles.modeRow}>
+              {[[true, 'Yes'], [false, 'No']].map(([v, l]) => (
+                <TouchableOpacity key={l} disabled={locked} onPress={() => { setTvHasBox(v); if (!v) setTvStb(''); }} style={[styles.modeBtn, tvHasBox === v && styles.modeBtnOn]}>
+                  <Text style={[styles.modeText, tvHasBox === v && { color: '#fff' }]}>{l}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </>
+        )}
+        {tvHasBox ? field(
+          <>
+            <Label>STB NUMBER ({stbLen} characters)</Label>
+            <Input
+              value={tvStb}
+              onChangeText={(t) => setTvStb(String(t || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, stbLen))}
+              placeholder={'B4E265879EAA'.padEnd(stbLen, '0').slice(0, stbLen)}
+              autoCapitalize="characters"
+              maxLength={stbLen + 8}
+              disabled={locked}
+              error={stbCheck.status === 'bad'}
+            />
+            {stbLine}
+          </>
+        ) : null}
+      </>
+    );
+  };
 
   const renderAccountFields = (locked) => (
     <>
@@ -1493,10 +1740,6 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
       ) : <View />}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <Text style={styles.subHeaderTitle}>{mode === 'link' ? 'Add Internet Account' : 'Add Internet Customer'}</Text>
-        <View style={styles.operatorBadge}>
-          <Feather name="shield" size={13} color={COLORS.primary} />
-          <Text style={styles.operatorBadgeText}>Operator ID: #{operatorId || user?.partner_id || '—'}</Text>
-        </View>
       </View>
     </View>
   );
@@ -1687,9 +1930,11 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
               maxLength={10}
               readOnly={mode === 'link' || locked}
             />
+            {renderMobileStatus()}
           </>
         )}
         {field(<><Label>EMAIL ID</Label><Input value={email} onChangeText={setEmail} placeholder="Email" keyboardType="email-address" disabled={locked} /></>)}
+        {renderIptvFields(locked)}
       </View>
 
       <View style={styles.divider} />
@@ -1847,6 +2092,10 @@ export default AddCustomerScreen;
 // ---------------------------------------------------------------------------
 
 const styles = StyleSheet.create({
+  modeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  modeBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, height: 38, borderRadius: 9, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#fff' },
+  modeBtnOn: { backgroundColor: '#db2777', borderColor: '#db2777' },
+  modeText: { fontSize: 13, fontWeight: '700', color: '#475569' },
   container: { flex: 1, width: '100%', backgroundColor: COLORS.bgPrimary },
   content: { width: '100%', paddingHorizontal: '3%', paddingVertical: 20 },
 

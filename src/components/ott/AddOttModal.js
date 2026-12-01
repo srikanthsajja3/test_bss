@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, TextInput, TouchableOpacity, ActivityIndicator, useWindowDimensions } from 'react-native';
-import { toast } from 'react-toastify';
+import { toast } from '../toast/toast';
 import { COLORS } from '../../constants/theme';
 import { OneBssApi } from '../../services/oneBssApi';
 import { ModalShell, Btn, Note } from '../internet/shared';
@@ -32,9 +32,11 @@ const LABELS = { first_name: 'FIRST NAME', last_name: 'LAST NAME', email: 'EMAIL
  * (usually the email) does it ask for just that field.
  * Props: visible, onClose, customer, onAdded()
  */
-export const AddOttModal = ({ visible, onClose, customer, onAdded }) => {
+export const AddOttModal = ({ visible, onClose, customer, onAdded, inline = false, partnerId: fixedPartnerId = null }) => {
   const { width } = useWindowDimensions();
-  const [phase, setPhase] = useState('loading'); // loading | creating | ask | error
+  const [phase, setPhase] = useState('loading'); // loading | creating | ask | operator | error
+  const [operators, setOperators] = useState([]); // a customer with several operators: choose one
+  const [dupEmail, setDupEmail] = useState(false); // OTTAggre said the email is already used
   const [error, setError] = useState('');
   const [info, setInfo] = useState(null); // what we know (name, mobile, …)
   const [ask, setAsk] = useState([]); // the fields to ask for
@@ -45,7 +47,7 @@ export const AddOttModal = ({ visible, onClose, customer, onAdded }) => {
   const create = async (pid, extra = {}) => {
     setPhase('creating');
     setError('');
-    const res = await OneBssApi.addOttCustomer({ cust_id: customer.cust_id, partner_id: pid, ...extra });
+    const res = await OneBssApi.addOttCustomer({ cust_id: customer.cust_id, partner_id: pid, ...extra, ...(dupEmail || extra.email_override ? { email_override: true } : {}) });
     if (res.ok && res.data?.success !== false) {
       toast.success(res.data?.message || 'OTT account created.');
       onAdded && onAdded(res.data);
@@ -53,30 +55,45 @@ export const AddOttModal = ({ visible, onClose, customer, onAdded }) => {
       return;
     }
     const miss = Array.isArray(res.data?.missing) ? res.data.missing : [];
+    if (res.data?.duplicate_email) {
+      // the email is taken at OTTAggre: ask for a different one and send it as an override
+      setDupEmail(true);
+      setForm((f) => ({ ...f, email: '' }));
+    }
     if (miss.length) {
       setAsk(miss);
       setError(res.data?.message || '');
       setPhase('ask');
       return;
     }
+    if (res.data?.choose_operator && Array.isArray(res.data.operators) && res.data.operators.length) {
+      setOperators(res.data.operators);
+      setError(res.data.message || '');
+      setPhase('operator');
+      return;
+    }
     setError(res.data?.message || 'Could not create the OTT account.');
     setPhase('error');
   };
 
-  useEffect(() => {
-    if (!visible || !customer) { startedFor.current = null; return undefined; }
-    if (startedFor.current === customer.cust_id) return undefined; // once per opening
-    startedFor.current = customer.cust_id;
-    let cancelled = false;
-    (async () => {
-      setPhase('loading'); setError(''); setAsk([]); setForm({});
-      const res = await OneBssApi.getOttRegisterPrefill(customer.cust_id);
-      if (cancelled) return;
-      if (!res.ok) {
-        setError(res.data?.message || 'Could not load the customer.');
-        setPhase('error');
-        return;
-      }
+  // loads what we know for the operator (pid null = the customer's only operator) and registers
+  // right away when nothing is missing
+  const start = async (pid, isCancelled = () => false) => {
+    setPhase('loading'); setError(''); setAsk([]); setForm({}); setDupEmail(false);
+    const res = await OneBssApi.getOttRegisterPrefill(customer.cust_id, pid);
+    if (isCancelled()) return;
+    if (!res.ok) {
+      setError(res.data?.message || 'Could not load the customer.');
+      setPhase('error');
+      return;
+    }
+    if (res.data?.choose_operator) {
+      setOperators(res.data.data?.operators || []);
+      setError(res.data.message || '');
+      setPhase('operator');
+      return;
+    }
+    {
       const d = res.data?.data || {};
       setInfo(d);
       setPartnerId(d.partner_id || null);
@@ -92,7 +109,16 @@ export const AddOttModal = ({ visible, onClose, customer, onAdded }) => {
         return;
       }
       create(d.partner_id || null); // everything is on file: register right away
-    })();
+    }
+  };
+
+  useEffect(() => {
+    if (!visible || !customer) { startedFor.current = null; return undefined; }
+    if (startedFor.current === customer.cust_id) return undefined; // once per opening
+    startedFor.current = customer.cust_id;
+    let cancelled = false;
+    setOperators([]);
+    start(fixedPartnerId, () => cancelled); // the operator of the internet account, when given
     return () => { cancelled = true; };
   }, [visible, customer?.cust_id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -103,7 +129,7 @@ export const AddOttModal = ({ visible, onClose, customer, onAdded }) => {
 
   if (!customer) return null;
   return (
-    <ModalShell
+    <ModalShell inline={inline}
       visible={visible}
       title="Add OTT account"
       icon="play-circle"
@@ -115,9 +141,9 @@ export const AddOttModal = ({ visible, onClose, customer, onAdded }) => {
         phase === 'ask' ? (
           <>
             <Btn label="Cancel" kind="ghost" onPress={onClose} />
-            <Btn label="Create OTT account" kind="primary" onPress={() => create(partnerId, form)} disabled={stillMissing.length > 0} />
+            <Btn label="Create OTT account" kind="primary" onPress={() => create(partnerId, dupEmail ? { ...form, email_override: true } : form)} disabled={stillMissing.length > 0} />
           </>
-        ) : phase === 'error' ? (
+        ) : phase === 'error' || phase === 'operator' ? (
           <Btn label="Close" kind="ghost" onPress={onClose} />
         ) : null
       }
@@ -129,6 +155,17 @@ export const AddOttModal = ({ visible, onClose, customer, onAdded }) => {
         </View>
       ) : phase === 'error' ? (
         <Note tone="error" text={error} />
+      ) : phase === 'operator' ? (
+        <View style={{ gap: 10 }}>
+          <Note tone="info" text="This customer has accounts with several operators. Choose the operator to create the OTT account under." />
+          {operators.map((o) => (
+            <TouchableOpacity key={o.partner_id} style={styles.opRow} onPress={() => start(o.partner_id)}>
+              <View style={styles.opIcon}><Text style={styles.opIconText}>{String(o.partner_name || '?').trim().slice(0, 2).toUpperCase()}</Text></View>
+              <Text style={styles.opName} numberOfLines={1}>{o.partner_name}</Text>
+              <Text style={styles.opGo}>Choose ›</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
       ) : (
         <>
           <Note tone="info" text={error || 'Everything else is taken from the customer\'s Aadhaar / account details. Enter the missing detail to create the OTT account.'} />
@@ -187,4 +224,9 @@ const styles = StyleSheet.create({
   chip: { paddingHorizontal: 12, paddingVertical: 9, borderRadius: 8, borderWidth: 1, borderColor: '#cbd5e1', backgroundColor: '#ffffff' },
   chipOn: { backgroundColor: OTT, borderColor: OTT },
   chipText: { fontSize: 12, fontWeight: '700', color: '#334155' },
+  opRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#ffffff' },
+  opIcon: { width: 32, height: 32, borderRadius: 8, backgroundColor: '#e0f2fe', alignItems: 'center', justifyContent: 'center' },
+  opIconText: { fontSize: 11, fontWeight: '800', color: '#0369a1' },
+  opName: { flex: 1, fontSize: 13.5, fontWeight: '700', color: COLORS.textMain },
+  opGo: { fontSize: 12.5, fontWeight: '700', color: OTT },
 });

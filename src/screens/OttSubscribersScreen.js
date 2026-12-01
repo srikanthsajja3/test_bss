@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { View, Text, StyleSheet, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, useWindowDimensions } from 'react-native';
-import { SubscriberCard, CardGrid, LayoutSwitch, useListLayout } from '../components/SubscriberCard';
+import { SubscriberCard, CardGrid, LayoutSwitch, useListLayout, PersonAvatar } from '../components/SubscriberCard';
 import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { ListPager } from '../components/ListPager';
@@ -116,7 +116,7 @@ export const OttSubscribersScreen = ({ user, refreshSignal = 0, initialRange = '
 
   const open = (row) => {
     if (!row.cust_id) return;
-    if (typeof window !== 'undefined') window.location.hash = `customers?sub_id=${row.cust_id}&from=ott`;
+    if (typeof window !== 'undefined') window.location.hash = `customers?sub_id=${row.cust_id}&open=int_first&from=ott`;
   };
 
   const filteredRows = rows; // the server already applied every filter
@@ -128,10 +128,9 @@ export const OttSubscribersScreen = ({ user, refreshSignal = 0, initialRange = '
       <View style={[styles.tr, styles.thRow]}>
         <Text style={[styles.th, { flex: 1.4, minWidth: 130 }]}>Subscriber ID</Text>
         <Text style={[styles.th, { flex: 1, minWidth: 115 }]}>Status</Text>
-        <Text style={[styles.th, { flex: 1.6, minWidth: 140 }]}>Full Name</Text>
+        <Text style={[styles.th, { flex: 1.6, minWidth: 170 }]}>Full Name</Text>
         <Text style={[styles.th, { flex: 1.2, minWidth: 110 }]}>Mobile</Text>
-        {!isOperator ? <Text style={[styles.th, { flex: 1.4, minWidth: 120 }]}>Operator</Text> : null}
-        {!isOperator ? <Text style={[styles.th, { flex: 1, minWidth: 110 }]}>Partner</Text> : null}
+        {!isOperator ? <Text style={[styles.th, { flex: 1.8, minWidth: 150 }]}>Operator</Text> : null}
         <Text style={[styles.th, { flex: 1.6, minWidth: 140 }]}>Package</Text>
         <Text style={[styles.th, { flex: 1.5, minWidth: 140 }]}>Expiry</Text>
       </View>
@@ -151,13 +150,8 @@ export const OttSubscribersScreen = ({ user, refreshSignal = 0, initialRange = '
           <ColSearch value={cf.mobile} onChange={(v) => setCol('mobile', v.replace(/[^\d]/g, ''))} placeholder="Mobile" />
         </FilterCell>
         {!isOperator ? (
-          <FilterCell flex={1.4} minWidth={120}>
-            <ColSelect value={cf.operator} options={facets.operators} onChange={(v) => setCol('operator', v ? String(v) : '')} placeholder="Operator" allLabel="All operators" />
-          </FilterCell>
-        ) : null}
-        {!isOperator ? (
-          <FilterCell flex={1} minWidth={110}>
-            <ColSelect value={cf.partner} options={facets.partners} onChange={(v) => setCol('partner', v ? String(v) : '')} placeholder="Partner" allLabel="All partners" searchable />
+          <FilterCell flex={1.8} minWidth={150}>
+            <ColSelect value={cf.operator} options={facets.operators} onChange={(v) => setCol('operator', v ? String(v) : '')} placeholder="Operator" allLabel="All operators" searchable />
           </FilterCell>
         ) : null}
         <FilterCell flex={1.6} minWidth={140}>
@@ -197,10 +191,18 @@ export const OttSubscribersScreen = ({ user, refreshSignal = 0, initialRange = '
                   <Text style={[styles.pillText, { color: b.fg }]}>{r.status_key === 'disabled' ? 'DEACTIVATED' : r.status_key === 'new' ? 'NEW' : String(r.status || '').toUpperCase()}</Text>
                 </View>
               </View>
-              <Text style={[styles.td, { flex: 1.6, minWidth: 140 }]} numberOfLines={1}>{r.full_name || '—'}</Text>
+              <View style={{ flex: 1.6, minWidth: 170, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <PersonAvatar photo={r.photo || null} name={r.full_name || r.subscriber_id} accent="#0891b2" size={28} />
+                <Text style={[styles.td, { flex: 1, minWidth: 0 }]} numberOfLines={1}>{r.full_name || '—'}</Text>
+              </View>
               <Text style={[styles.td, { flex: 1.2, minWidth: 110 }]}>{r.mobile || '—'}</Text>
-              {!isOperator ? <Text style={[styles.td, { flex: 1.4, minWidth: 120 }]} numberOfLines={1}>{r.company_name || r.partner_name || '—'}</Text> : null}
-              {!isOperator ? <Text style={[styles.td, { flex: 1, minWidth: 110, color: '#475569' }]} numberOfLines={1}>{r.partner_username || '—'}</Text> : null}
+              {/* Operator: company name, its login username under it */}
+              {!isOperator ? (
+                <View style={{ flex: 1.8, minWidth: 150 }}>
+                  <Text style={styles.td} numberOfLines={1}>{r.company_name || r.partner_name || '—'}</Text>
+                  {r.partner_username ? <Text style={styles.sub} numberOfLines={1}>{r.partner_username}</Text> : null}
+                </View>
+              ) : null}
               <View style={{ flex: 1.6, minWidth: 140 }}>
                 <Text style={[styles.td, { fontWeight: '700' }]} numberOfLines={1}>{r.package_name || '—'}</Text>
                 {r.subplan_name ? <Text style={styles.sub}>{r.subplan_name}</Text> : null}
@@ -298,6 +300,7 @@ export const OttSubscribersScreen = ({ user, refreshSignal = 0, initialRange = '
                       title={r.subscriber_id || `OTT #${r.ott_id}`}
                       titleColor={OTT}
                       subtitle={r.full_name}
+                      photo={r.photo || null}
                       accent={OTT}
                       status={{ label, bg: b.bg, fg: b.fg }}
                       onOpen={r.cust_id ? () => open(r) : undefined}

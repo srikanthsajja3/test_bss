@@ -3,12 +3,12 @@ import { View, Text, StyleSheet, ScrollView, ActivityIndicator, TouchableOpacity
 import { Feather, MaterialIcons } from '@expo/vector-icons';
 import { COLORS, GLASS_CARD_INTERACTIVE } from '../constants/theme';
 import { OneBssApi, setApiConfig } from '../services/oneBssApi';
-import { toast } from 'react-toastify';
+import { toast } from '../components/toast/toast';
 import { AddCustomerScreen } from './AddCustomerScreen';
 import { can } from '../services/staffAccess';
 import { StatsBoard } from '../components/dashboard/StatsBoard';
 
-export const DashboardScreen = ({ user, onNavigateToCustomers, onNavigateToPartners, refreshSignal = 0 }) => {
+export const DashboardScreen = ({ user, onNavigateToCustomers, onNavigateToPartners, refreshSignal = 0, dataSignal = 0 }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
 
@@ -140,6 +140,17 @@ export const DashboardScreen = ({ user, onNavigateToCustomers, onNavigateToPartn
     refreshData();
     if (currentRole === 'operator') runBackgroundSync(true);
   }, [refreshSignal]);
+
+  // A change went through somewhere (recharge, edit, add) or the user came back to the tab:
+  // the numbers are read again - no provider sync (that stays on the top-bar Refresh)
+  const firstData = React.useRef(true);
+  useEffect(() => {
+    if (firstData.current) {
+      firstData.current = false;
+      return;
+    }
+    refreshData(true);
+  }, [dataSignal]);
 
   const inet = dashboardData?.internet || { total: 0, active: 0, online: 0, expired: 0, suspend: 0, disabled: 0, new: 0 };
   const iptv = dashboardData?.iptv || { total: 0, active: 0, expired: 0 };

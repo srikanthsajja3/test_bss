@@ -59,7 +59,7 @@ export const isRadiusVerified = (acc) => {
 };
 
 // Aadhaar verification of ONE internet account (internet_users.aadhar_verified, mirrors RADIUS).
-// Recharge / Advance Renewal / Combo need it; the server refuses otherwise.
+// Recharge / Renewal / Combo need it; the server refuses otherwise.
 export const isAadhaarVerified = (acc) => {
   if (!acc) return false;
   const v = acc.aadhar_verified;
@@ -73,14 +73,16 @@ export const isAadhaarRequired = (acc) => {
   return !(v === false || v === 0 || v === '0');
 };
 
-// True when Recharge / Advance renewal / Combo must wait for Aadhaar verification.
+// True when Recharge / Renewal / Combo must wait for Aadhaar verification.
 export const aadhaarBlocksRecharge = (acc) => !!acc && isAadhaarRequired(acc) && !isAadhaarVerified(acc);
 
 // Name shown for a set-top box: the operator's device name when set, else "STB <id>".
 export const iptvLabel = (a) => {
   const name = String(a?.device_name || '').trim();
   if (name) return name;
-  return a?.pioneer_stb_id ? `STB ${a.pioneer_stb_id}` : a?.stb_box ? `STB ${a.stb_box}` : `IPTV #${a?.id ?? ''}`;
+  if (a && !a.pioneer_stb_id && !a.stb_box && a.id) return 'IPTV · no STB yet'; // made before the STB (pending activation)
+  // the STB number (stb_box) - not Pioneer's own STB record id (pioneer_stb_id)
+  return a?.stb_box ? `STB ${a.stb_box}` : a?.pioneer_stb_id ? `STB ${a.pioneer_stb_id}` : `IPTV #${a?.id ?? ''}`;
 };
 
 // Customer photo with graceful fallback to initials / icon
@@ -235,6 +237,32 @@ export const matchesSearch = (q, ...texts) => {
  *   search — extra text to match on (not shown)
  * Keyboard (web): type to filter, ↑ / ↓ to move, Enter to pick, Esc to close.
  */
+// Coloured type pills for plan lists (Renewal, Change plan, Add customer): spot Internet / Combo /
+// IPTV / OTT at a glance. Option field: tags: ['combo', 'internet', 'iptv']
+export const TAG_COLORS = {
+  internet: { label: 'Internet', color: '#0369a1', bg: '#e0f2fe' },
+  combo: { label: 'Combo', color: '#c2410c', bg: '#ffedd5' },
+  iptv: { label: 'IPTV', color: '#6d28d9', bg: '#ede9fe' },
+  ott: { label: 'OTT', color: '#be185d', bg: '#fce7f3' },
+};
+export const TagPills = ({ tags, style }) => {
+  const list = (tags || []).map((t) => TAG_COLORS[t]).filter(Boolean);
+  if (!list.length) return null;
+  return (
+    <View style={[{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginTop: 3 }, style]}>
+      {list.map((t) => (
+        <Text key={t.label} style={{ fontSize: 10.5, fontWeight: '800', color: t.color, backgroundColor: t.bg, paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: 999, overflow: 'hidden', letterSpacing: 0.2 }}>{t.label}</Text>
+      ))}
+    </View>
+  );
+};
+/** tags for a plan kind: 'internet' | 'combo' with its parts ('iptv' / 'ott' / 'iptv_ott') */
+export const planTags = (type, comboType) => {
+  if (type === 'internet' || !type) return ['internet'];
+  const ct = comboType || type;
+  return ['combo', 'internet', ...(ct === 'ott' ? ['ott'] : ct === 'iptv_ott' ? ['iptv', 'ott'] : ['iptv'])];
+};
+
 export const SearchSelect = ({
   value,
   options = [],
@@ -328,7 +356,7 @@ export const SearchSelect = ({
           <Text style={{ fontSize: 14, color: selected ? COLORS.textMain : '#94a3b8' }} numberOfLines={1}>
             {selected ? selected.label : placeholder}
           </Text>
-          {selected?.sub ? <Text style={styles.ssSub} numberOfLines={1}>{selected.sub}</Text> : null}
+          {selected?.tags ? <TagPills tags={selected.tags} /> : selected?.sub ? <Text style={styles.ssSub} numberOfLines={1}>{selected.sub}</Text> : null}
         </View>
         <Feather name={open ? 'chevron-up' : 'chevron-down'} size={16} color="#64748b" />
       </TouchableOpacity>
@@ -373,7 +401,12 @@ export const SearchSelect = ({
                     >
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={{ fontSize: 13, color: sel ? accent : COLORS.textMain, fontWeight: sel ? '700' : '500' }} numberOfLines={2}>{o.label}</Text>
-                        {o.sub ? <Text style={styles.ssSub} numberOfLines={1}>{o.sub}</Text> : null}
+                        {o.tags ? (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                            <TagPills tags={o.tags} />
+                            {o.sub ? <Text style={[styles.ssSub, { marginTop: 3 }]} numberOfLines={1}>{o.sub}</Text> : null}
+                          </View>
+                        ) : o.sub ? <Text style={styles.ssSub} numberOfLines={1}>{o.sub}</Text> : null}
                       </View>
                       {sel ? <Feather name="check" size={15} color={accent} /> : null}
                     </TouchableOpacity>

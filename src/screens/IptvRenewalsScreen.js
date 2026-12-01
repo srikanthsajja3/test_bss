@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, Modal, useWindowDimensions } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from '../components/toast/toast';
 import { COLORS } from '../constants/theme';
 import { OneBssApi } from '../services/oneBssApi';
 import { parseApiDate, formatApiDate } from '../components/CustomerAccountsOverview';
@@ -140,6 +140,9 @@ const CustomerDetails = ({ iptvId, onClose, onChanged, isMobile }) => {
     const conf = MONTH_STATE[m.state] || MONTH_STATE.waiting;
     const canAct = ['waiting', 'failed', 'check'].includes(m.status);
     const due = parseApiDate(m.due_at) && parseApiDate(m.due_at).getTime() <= Date.now();
+    // not due yet, but the STB has already expired (the part sent at recharge didn't go through):
+    // it can be renewed now (the server allows it for the STB's first open month only)
+    const stbExpired = !due && parseApiDate(m.stb_real_expiry) && parseApiDate(m.stb_real_expiry).getTime() <= Date.now();
     const mt = triesByMonth[m.id] || [];
     const isOpen = !!open[m.id];
     const note = m.status === 'done'
@@ -163,10 +166,10 @@ const CustomerDetails = ({ iptvId, onClose, onChanged, isMobile }) => {
             {m.tries ? <Text style={[s.sub, { color: m.status === 'done' ? '#64748b' : '#b45309' }]}>{m.tries}/{m.max_tries} tries</Text> : null}
           </View>
           <View style={s.monthActions}>
-            {canAct && due ? (
+            {canAct && (due || stbExpired) ? (
               <TouchableOpacity style={[s.smallBtn, { borderColor: `${IPTV}66` }]} onPress={() => act('retry_now', m)} disabled={busy === m.id}>
                 {busy === m.id ? <ActivityIndicator size="small" color={IPTV} /> : <Feather name="refresh-cw" size={12} color={IPTV} />}
-                <Text style={[s.smallBtnText, { color: IPTV }]}>Retry now</Text>
+                <Text style={[s.smallBtnText, { color: IPTV }]}>{due ? 'Retry now' : 'Renew now'}</Text>
               </TouchableOpacity>
             ) : null}
             {canAct ? (

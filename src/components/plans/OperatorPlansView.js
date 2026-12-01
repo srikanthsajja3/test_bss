@@ -11,7 +11,7 @@ import { PlanCardList } from './PlanCardList';
  * Admins can't change plans, so instead of the editable plan pages this shows, in tables,
  * what the operator has been given: internet plans, IPTV packs, combos, OTT packages,
  * IPTV branches and KYC providers — with the admin's own margin and the operator price.
- * Props: partner, viewerId
+ * Props: partner, viewerId, initialTab, hideTabs (the tab is chosen outside, e.g. by a tile)
  */
 const TABS = [
   { id: 'internet', label: 'Internet', icon: 'wifi', color: '#0284c7' },
@@ -93,9 +93,10 @@ const loaders = {
   },
 };
 
-export const OperatorPlansView = ({ partner, viewerId }) => {
+export const OperatorPlansView = ({ partner, viewerId, initialTab = 'internet', hideTabs = false }) => {
   const pid = partner?.partner_id || partner?.id;
-  const [tab, setTab] = useState('internet');
+  const [tab, setTab] = useState(initialTab);
+  useEffect(() => { setTab(initialTab); }, [initialTab]);
   const [cache, setCache] = useState({});
 
   const cacheKey = `${pid}:${tab}`;
@@ -173,6 +174,7 @@ export const OperatorPlansView = ({ partner, viewerId }) => {
 
   return (
     <View>
+      {hideTabs ? null : (
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingBottom: 12 }}>
         {TABS.map((t) => {
           const on = t.id === tab;
@@ -184,6 +186,7 @@ export const OperatorPlansView = ({ partner, viewerId }) => {
           );
         })}
       </ScrollView>
+      )}
       {renderBody()}
       <Text style={s.foot}>View only — plans, prices and setup are managed by the super admin.</Text>
     </View>

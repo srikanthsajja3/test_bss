@@ -15,7 +15,8 @@ import { COLORS } from '../constants/theme';
 import { OneBssApi, decodeJwt, saveOriginalSession, switchSession } from '../services/oneBssApi';
 import { PartnersTable, LevelBadge, levelLabelOf } from '../components/partners/PartnersTable';
 import { PartnersBulkPage } from '../components/partners/PartnersBulkPage';
-import { CustomerPricesPage } from '../components/plans/CustomerPricesPage';
+import { AddOperatorPage } from '../components/partners/AddOperatorPage';
+import { PendingReviewPanel } from '../components/partners/PendingReviewPanel';
 import { PartnerDevices } from '../components/partners/PartnerDevices';
 import { OttPlansPage } from '../components/ott/OttPlansPage';
 import { PlanCardList } from '../components/plans/PlanCardList';
@@ -74,7 +75,7 @@ const ProfileEditAccessTile = ({ partner, onChanged }) => {
 };
 
 /**
- * Operator setting: must an internet account be Aadhaar-verified before Recharge / Advance renewal /
+ * Operator setting: must an internet account be Aadhaar-verified before Recharge / Renewal /
  * Combo? (partners.aadhaar_required_for_recharge, default on). When off, recharges go through and
  * the Verify Aadhaar button stays on the customer's card.
  */
@@ -121,9 +122,12 @@ import { PartnerMoveModal } from '../components/partners/PartnerMoveModal';
 import { RadiusBranchesModal, radiusBranchCount } from '../components/partners/RadiusBranchesModal';
 import { PgGatewaysModal, pgGatewaysHint } from '../components/partners/PgGatewaysModal';
 import { ProviderWalletSyncPanel } from '../components/ProviderWalletSyncPanel';
-import { can, canAny, canBulk, canAnyBulk } from '../services/staffAccess';
+import { can, canAny, canBulk, canAnyBulk, tabAllowed, packagesHome } from '../services/staffAccess';
 import { SearchSelect } from '../components/internet/shared';
-import { toast } from 'react-toastify';
+import { comboPlanKey, comboPlanName, comboDurationLabel } from '../components/combo/comboGroups';
+import { ComboPlanBuilderPage } from '../components/combo/ComboPlanBuilderPage';
+import { IptvChannelsModal } from '../components/iptv/IptvChannelsModal';
+import { toast } from '../components/toast/toast';
 
 // IPTV months a combo carries: its internet plan's validity in 30-day months (3 / 6 / 12-month combos)
 const comboMonthsOf = (internetValidityDays) => Math.max(1, Math.round(Number(internetValidityDays || 30) / 30));
@@ -196,7 +200,22 @@ const flattenComboOptions = (options) => {
     });
   }
 
-  return { inetList, iptvList };
+  // OTT packages (Internet + OTT combos): one entry per package + duration
+  const ottList = [];
+  (Array.isArray(options?.ott) ? options.ott : []).forEach((p) => {
+    (Array.isArray(p.subplans) ? p.subplans : []).forEach((s) => {
+      ottList.push({
+        sub_plan_id: s.sub_plan_id,
+        display_name: `${p.plan_name} - ${s.duration} (${s.validity_days} Days) - ₹${Number(s.price || 0).toFixed(2)}`,
+        plan_name: `${p.plan_name} ${s.duration}`,
+        sub_plan_name: s.duration,
+        price: Number(s.price || 0),
+        validity: s.validity_days,
+      });
+    });
+  });
+
+  return { inetList, iptvList, ottList };
 };
 
 // Partners page filters. chip = shown as a button; 'admin' (every admin level) comes from the
@@ -222,6 +241,20 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   const canImpersonate = (isSuperAdminUser || (isAdminUser && !!user?.is_impersonation)) && can(user, 'partners.login_as');
   // staff login: what its role allows on this page (a partner login: everything)
   const pAdd = can(user, 'partners.list', 'add');
+  // operators are created through RADIUS (partner + branch) by every level, then reviewed
+  const canCreateOperator = (isSuperAdminUser || isAdminUser) && can(user, 'partners.operator_create');
+  // Add Operator page: false, or { parentId } (null = the default parent)
+  const [addOperatorOpen, setAddOperatorOpenState] = useState(false);
+  const setAddOperatorOpen = (v, parentId = null) => {
+    setAddOperatorOpenState(v ? { parentId } : false);
+    if (typeof window !== 'undefined') {
+      const pId = selectedPartner?.partner_id || selectedPartner?.id;
+      if (v) window.location.hash = `partners?${pId ? `partner_id=${pId}&` : ''}action=add_operator${parentId ? `&under=${parentId}` : ''}`;
+      else if (String(window.location.hash).includes('action=add_operator')) window.location.hash = pId ? `partners?partner_id=${pId}` : 'partners';
+    }
+  };
+  const [reviewSignal, setReviewSignal] = useState(0);
+
   const pEdit = can(user, 'partners.list', 'edit');
   // a staff role with Bulk Operations switches but not "Partners: view" sees only the bulk page
   const bulkOnly = !can(user, 'partners.list', 'view') && canAnyBulk(user);
@@ -229,14 +262,22 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   const pWalletDebit = can(user, 'partners.wallet_debit');
   const pWallet = pWalletCredit || pWalletDebit;
   const pWalletType = can(user, 'partners.wallet_type');
-  const pPlans = canAny(user, [['partners.plans'], ['partners.branches'], ['partners.kyc'], ['partners.gateways']]);
+  const pPlans = canAny(user, [['partners.plans'], ['partners.branches'], ['partners.kyc'], ['pg.assign', 'view']]);
   const pPlanMap = can(user, 'partners.plans');
   const pBranches = can(user, 'partners.branches');
   const pKyc = can(user, 'partners.kyc');
-  const pGateways = can(user, 'partners.gateways');
+  // gateway accounts per wallet: the super admin, and a Super Distributor for its own operators
+  const pGateways = can(user, 'pg.assign', 'view') && (isSuperAdminUser || !!(user?.is_top ?? decodeJwt(user?.token || '')?.is_top));
+  const pGatewaysEdit = can(user, 'pg.assign', 'edit');
   const pChangeRole = can(user, 'partners.change_role');
   const pPass = can(user, 'partners.password');
   const pMove = can(user, 'partners.move');
+  // customer counts on the partner page (staff: "Partner customer counts")
+  const pCounts = can(user, 'partners.counts');
+  // combo plans: staff get only the actions their role has (combo.plans view / add / edit / delete)
+  const cAdd = can(user, 'combo.plans', 'add');
+  const cEdit = can(user, 'combo.plans', 'edit');
+  const cDel = can(user, 'combo.plans', 'delete');
   // Admin page: the partners that admin created (same table as the main page)
   const [adminChildren, setAdminChildren] = useState([]);
   const [loadingAdminChildren, setLoadingAdminChildren] = useState(false);
@@ -244,7 +285,6 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   // returns one level instead of jumping to the main list.
   const [partnerTrail, setPartnerTrail] = useState([]);
   const [createParentId, setCreateParentId] = useState(null);
-  const [customerPricesPartner, setCustomerPricesPartner] = useState(null);
   // Hierarchy margins on an operator's packages (super admin, on the operator's plan pages):
   // operator price = super admin price + the margin of each admin above the operator.
   const [inetAdminChain, setInetAdminChain] = useState([]);
@@ -259,6 +299,9 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   const [partners, setPartners] = useState([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [allPartnersList, setAllPartnersList] = useState(null); // every partner below this login (search on level All)
+  const [loadingAll, setLoadingAll] = useState(false);
+  const [searchWallets, setSearchWallets] = useState({});
   // Level filter: '' = All (the caller's own level, opened as a tree); any other filter lists
   // EVERY partner of that level below the caller, whatever its parent, with a Parent filter.
   // 'admin' (all admin levels) is still accepted from the dashboard's "Total admins" link.
@@ -272,6 +315,9 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   }, [initialRoleFilter]);
   React.useEffect(() => { setParentFilter(''); }, [selectedRole]);
   const [selectedPartner, setSelectedPartner] = useState(null);
+  const [comboChannels, setComboChannels] = useState(null); // a combo's DPO whose channels (+ FTA) are shown
+  const [plansPanel, setPlansPanel] = useState(null); // admins: the Plans & Setup tile opened below
+  useEffect(() => { setPlansPanel(null); }, [selectedPartner?.partner_id]);
   // Partners › Bulk operations page (#partners?bulk=1): every sync / import / setting for many partners
   const [showBulkPage, setShowBulkPage] = useState(() => typeof window !== 'undefined' && /[?&]bulk=1/.test(window.location.hash || ''));
   useEffect(() => {
@@ -353,6 +399,10 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
 
   // Assign Branches Action States
   const [branchPartner, setBranchPartner] = useState(null);
+  // New operator set-up, one step after the other: payment gateways -> KYC providers -> IPTV branches
+  const [setupFlow, setSetupFlow] = useState(null); // { partner, step: 'pg' | 'kyc' | 'iptv' }
+  const SETUP_STEPS = { pg: 'Step 1 of 3', kyc: 'Step 2 of 3', iptv: 'Step 3 of 3' };
+  const setupStepLabel = (step) => (setupFlow && setupFlow.step === step ? `${SETUP_STEPS[step]} · new operator` : null);
   const [availableBranches, setAvailableBranches] = useState([]);
   const [selectedBranchIds, setSelectedBranchIds] = useState([]);
   const [loadingBranches, setLoadingBranches] = useState(false);
@@ -363,6 +413,8 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   // Combo Plans States
   const [comboPlansPartner, setComboPlansPartner] = useState(null);
   const [comboPlans, setComboPlans] = useState([]);
+  const [comboPlanGroups, setComboPlanGroups] = useState([]); // combo Plans (their Sub plans = comboPlans)
+  const [comboGroupsReady, setComboGroupsReady] = useState(false);
   const [loadingComboPlans, setLoadingComboPlans] = useState(false);
   const [searchComboPlan, setSearchComboPlan] = useState('');
   const [isComboModalOpen, setIsComboModalOpen] = useState(false);
@@ -379,6 +431,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   const [savingCombo, setSavingCombo] = useState(false);
   const [expandedIptvIds, setExpandedIptvIds] = useState([]);
   const [comboAdminChain, setComboAdminChain] = useState([]);
+  const [comboBuilderOpen, setComboBuilderOpen] = useState(false); // New Plan: the Plan + all its Sub plans
   const [deletingComboId, setDeletingComboId] = useState(null);
 
   // Opening an ADMIN: list the partners it created (its distributors / operators).
@@ -406,6 +459,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
         })
         .catch(() => {});
 
+      if (!pCounts) { setPartner(null); return; }
       setLoadingPartner(true);
       OneBssApi.getDashboard(selectedPartner.partner_id)
         .then((res) => {
@@ -479,8 +533,17 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
         if (!hash.includes('combo=')) {
           setComboPlansPartner(null);
         }
+        if (hash.includes('action=add_operator')) {
+          const u = hash.match(/under=(\d+)/);
+          setAddOperatorOpenState({ parentId: u ? u[1] : null });
+        } else {
+          setAddOperatorOpenState(false);
+        }
         if (!hash.includes('action=create') && !hash.includes('create=')) {
           setIsCreateOpen(false);
+        } else if (/role=operator/.test(hash) && !isSuperAdminUser) {
+          setIsCreateOpen(false);
+          setAddOperatorOpenState({ parentId: null });
         } else {
           const matchRole = hash.match(/role=([^&]+)/);
           if (matchRole && matchRole[1]) {
@@ -512,12 +575,13 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     }
   };
 
-  // Opened from an expanded row of the tree: the Back trail is every admin above it.
-  const handleOpenFromTree = (partner, trail) => {
-    setPartnerTrail(trail);
+  // Opened from an expanded row of the list's tree: Back goes straight back to the list (the
+  // admins above it are still in the breadcrumb at the top of the page).
+  const handleOpenFromTree = (partner) => {
+    setPartnerTrail([]);
     setSelectedPartner(partner);
     if (typeof window !== 'undefined' && partner) {
-      window.location.hash = `partners?partner_id=${partner.partner_id || partner.id}${trailHash(trail)}`;
+      window.location.hash = `partners?partner_id=${partner.partner_id || partner.id}`;
     }
   };
 
@@ -538,16 +602,34 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   };
 
   // Hash of a sub page (wallet, plans...) of the open partner, keeping the trail.
+  // Packages page with this partner selected (packages below a Super Distributor are given there)
+  const openPackagesFor = (partner, service) => {
+    try {
+      const chain = Array.isArray(partner.admin_chain) ? partner.admin_chain : [];
+      // a partner directly under the super admin (Super Distributor) is its own top
+      const self = partner.partner_id || partner.id;
+      const top = chain[0]?.partner_id || (String(partner.account_role || '').toLowerCase() === 'admin' ? self : '');
+      localStorage.setItem('onebss_packages_focus', JSON.stringify({ top, partner: self }));
+    } catch (e) {}
+    if (typeof window !== 'undefined') window.location.hash = `#packages_${service}`;
+  };
+
   const partnerPageHash = (pId, extra = '') => `partners?partner_id=${pId}${extra}${trailHash(partnerTrail)}`;
 
   useEffect(() => {
-    if (initialCreateRole) {
+    if (initialCreateRole === 'operator' && !isSuperAdminUser) {
+      setAddOperatorOpen(true);
+    } else if (initialCreateRole) {
       setCreateRole(initialCreateRole);
       setIsCreateOpen(true);
     }
-  }, [initialCreateRole]);
+  }, [initialCreateRole]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleOpenCreate = (role = 'operator', parentId = null) => {
+  const handleOpenCreate = (role = 'admin', parentId = null) => {
+    // operators are added on the Add Operator page (RADIUS partner + branch, then review)
+    // super admin: the operator form (existing RADIUS partner + branches); an admin: the Add Operator
+    // page (creates the partner in RADIUS, then review) - admins can't use the operator form
+    if (role === 'operator' && !isSuperAdminUser) { setAddOperatorOpen(true, parentId); return; }
     setCreateParentId(parentId);
     setCreateRole(role);
     setIsCreateOpen(true);
@@ -604,6 +686,8 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
 
   const fetchPartners = async () => {
     if (bulkOnly) return; // staff with only Bulk Operations switches: no partner list to load
+    setAllPartnersList(null); // the all-levels search list is loaded again when needed
+    setSearchWallets({});
     setLoading(true);
     try {
       // search is filtered client-side below; the server filters by role and scope
@@ -659,7 +743,10 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const hash = window.location.hash;
-      if (hash.includes('action=create') || hash.includes('create=')) {
+      if (hash.includes('action=add_operator') || (/action=create.*role=operator/.test(hash) && !isSuperAdminUser)) {
+        const u = hash.match(/under=(\d+)/);
+        setAddOperatorOpenState({ parentId: u ? u[1] : null });
+      } else if (hash.includes('action=create') || hash.includes('create=')) {
         const matchRole = hash.match(/role=([^&]+)/);
         if (matchRole && matchRole[1]) {
           setCreateRole(matchRole[1]);
@@ -753,12 +840,33 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
 
   restoreRef.current = restoreFromHash; // the hashchange listener always calls the latest one
 
-  const filteredPartners = partners.filter((p) => {
+  // Level "All" lists only this login's own level; a search there looks through EVERY partner
+  // below it (all levels), loaded once when the first search is typed.
+  const searchAll = !selectedRole && search.trim().length >= 2;
+  useEffect(() => {
+    if (!searchAll || allPartnersList !== null || loadingAll || bulkOnly) return;
+    setLoadingAll(true);
+    OneBssApi.getPartners('', '', '').then((res) => {
+      setLoadingAll(false);
+      setAllPartnersList(res.ok && Array.isArray(res.data) ? res.data : []);
+    });
+  }, [searchAll, allPartnersList, loadingAll]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const searchBase = searchAll && allPartnersList
+    ? allPartnersList.map((p) => {
+      // the wallet shown: from the main list, or fetched for the matches (below)
+      const own = partners.find((x) => String(x.partner_id) === String(p.partner_id));
+      return own || (searchWallets[p.partner_id] ? { ...p, ...searchWallets[p.partner_id] } : p);
+    })
+    : partners;
+
+  const filteredPartners = searchBase.filter((p) => {
     const query = search.toLowerCase().trim();
     const matchesSearch =
       !query ||
       p.partner_name?.toLowerCase().includes(query) ||
       p.company_name?.toLowerCase().includes(query) ||
+      String(p.account_username || p.partner_username || '').toLowerCase().includes(query) ||
       p.partner_email?.toLowerCase().includes(query) ||
       p.partner_mobile?.includes(query) ||
       String(p.partner_id).includes(query);
@@ -769,6 +877,23 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
 
     return matchesSearch && matchesRole;
   });
+
+  // wallets of the first matches of an all-levels search (the full list comes without them)
+  useEffect(() => {
+    if (!searchAll || !allPartnersList) return;
+    const need = filteredPartners.filter((p) => p.wallet_balance === undefined && !searchWallets[p.partner_id]).slice(0, 30);
+    if (!need.length) return;
+    let alive = true;
+    Promise.all(need.map(async (p) => {
+      try {
+        const w = await OneBssApi.getWallet(p.partner_id);
+        return [p.partner_id, w.ok && w.data && w.data.wallet_balance !== undefined ? walletFieldsFrom(w.data) : { wallet_balance: 0 }];
+      } catch (e) {
+        return [p.partner_id, { wallet_balance: 0 }];
+      }
+    })).then((pairs) => { if (alive) setSearchWallets((o) => ({ ...o, ...Object.fromEntries(pairs) })); });
+    return () => { alive = false; };
+  }, [searchAll, allPartnersList, search]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const togglePartnerStatus = async (partnerId) => {
     const target = partners.find((p) => p.partner_id === partnerId);
@@ -1402,7 +1527,14 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
       setCustomIptvPrices(extractIptvCustomPrices(dataArray));
       captureIptvMargins(res, dataArray);
       const sum = syncRes.data?.summary;
-      toast.success(`${syncRes.data?.message || 'IPTV packages synced.'}${sum ? ` — ${Number(sum.plans_added || 0)} new pack(s)` : ''}`);
+      const changed = sum?.prices_changed || [];
+      toast.success(`${syncRes.data?.message || 'IPTV packages synced.'}${sum ? ` — ${Number(sum.plans_added || 0)} new pack(s), ${changed.length} price change(s)` : ''}`);
+      if (changed.length) {
+        // Pioneer's new prices: default prices moved (margins kept); hand-typed ones kept
+        const list = changed.slice(0, 6).map((c) => `${c.name}: ₹${Number(c.old).toFixed(2)} → ₹${Number(c.new).toFixed(2)}`).join('\n');
+        const kept = (sum.custom_kept || []).length;
+        toast.info(`New Pioneer prices:\n${list}${changed.length > 6 ? `\n+${changed.length - 6} more` : ''}\n${Number(sum.mappings_repriced || 0)} operator price(s) updated (margins kept).${kept ? `\n${kept} custom super admin price(s) kept — check them.` : ''}`, { autoClose: 20000, style: { whiteSpace: 'pre-line' } });
+      }
     } catch (e) {
       toast.error('IPTV catalog sync failed.');
     } finally {
@@ -1543,9 +1675,12 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
         ? res.data
         : (res.data?.data && Array.isArray(res.data.data) ? res.data.data : []);
       setComboPlans(arr);
+      setComboPlanGroups(Array.isArray(res.data?.plans) ? res.data.plans : []);
+      setComboGroupsReady(!!res.data?.plans_ready);
       setComboAdminChain(Array.isArray(res.data?.admin_chain) ? res.data.admin_chain : []);
     } catch (e) {
       setComboPlans([]);
+      setComboPlanGroups([]);
       setComboAdminChain([]);
     } finally {
       setLoadingComboPlans(false);
@@ -1574,16 +1709,76 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     }
   };
 
-  const handleOpenCreateCombo = async () => {
+  // the discounts of a saved combo; an older combo saved as a plain price: what its price already
+  // takes off each part (part price - its share of the combo price), so the price stays the same
+  const comboDiscountsFromItem = (c) => {
+    const r2 = (v) => Math.round(v * 100) / 100;
+    const box = (v) => (v > 0.004 ? String(r2(v)) : '');
+    const d = c.discounts || {};
+    if (Number(d.total) > 0) return { disc_internet: box(Number(d.internet) || 0), disc_iptv: box(Number(d.iptv) || 0), disc_ott: box(Number(d.ott) || 0) };
+    const months = Number(c.months) || 1;
+    const sp = c.split || {};
+    const inet = Number(c.internet?.price);
+    const tv = c.iptv ? Number(c.iptv.price_with_fta ?? c.iptv.price) * months : NaN;
+    const ott = Number(c.ott?.price);
+    return {
+      disc_internet: isFinite(inet) && sp.internet !== undefined ? box(inet - Number(sp.internet)) : '',
+      disc_iptv: isFinite(tv) && sp.iptv !== undefined ? box(tv - Number(sp.iptv)) : '',
+      disc_ott: isFinite(ott) && sp.ott !== undefined ? box(ott - Number(sp.ott)) : '',
+    };
+  };
+
+  // the parts of the combo being made and their prices: [{ key, label, price, disc, net }]
+  const comboPartsOf = (form, inetList, partList, ottList) => {
+    const isOtt = form.combo_type === 'ott';
+    const isTri = form.combo_type === 'iptv_ott';
+    const partField = isOtt ? 'ottsub_plan_id' : 'iptvsub_plan_id';
+    const selI = inetList.find((i) => String(i.sub_plan_id) === String(form.isub_plan_id));
+    const selT = partList.find((i) => String(i.sub_plan_id) === String(form[partField]));
+    const selO = isTri ? ottList.find((i) => String(i.sub_plan_id) === String(form.ottsub_plan_id)) : null;
+    if (!selI || !selT || (isTri && !selO)) return null;
+    const months = isOtt ? 1 : comboMonthsOf(selI.validity);
+    const r2 = (v) => Math.round(v * 100) / 100;
+    const mk = (key, label, price, sub) => {
+      const disc = Number(form[`disc_${key}`]) || 0;
+      return { key, label, sub, price: r2(price), disc: r2(disc), net: r2(price - disc) };
+    };
+    const parts = [mk('internet', 'Internet', Number(selI.price || 0), selI.plan_name)];
+    if (isOtt) parts.push(mk('ott', 'OTT', Number(selT.price || 0), selT.plan_name));
+    else parts.push(mk('iptv', 'IPTV', Number(selT.price || 0) * months, `${selT.plan_name}${selT.fta_in_dpo || selT.fta_price ? ' + FTA' : ''}${months > 1 ? ` × ${months} months` : ''}`));
+    if (selO) parts.push(mk('ott', 'OTT', Number(selO.price || 0), selO.plan_name));
+    return { parts, total: r2(parts.reduce((a, p) => a + p.net, 0)), months };
+  };
+
+  // New Plan: the Plan with all its Sub plans in one form
+  const handleOpenComboBuilder = async () => {
     if (!comboPlansPartner) return;
+    setComboBuilderOpen(true);
+    await fetchComboOptions(comboPlansPartner.partner_id || comboPlansPartner.id);
+  };
+
+  // plan: add a Sub plan to this Plan; nothing (or a click event): a new Plan
+  const handleOpenCreateCombo = async (plan) => {
+    if (!comboPlansPartner) return;
+    const inPlan = plan && plan.plan_group_id ? plan : null;
     setEditingComboPlan(null);
     setComboForm({
+      plan_group_id: inPlan ? String(inPlan.plan_group_id) : '',
+      plan_name: '',
       combo_name: '',
+      combo_type: inPlan ? inPlan.combo_type || 'iptv' : 'iptv',
       isub_plan_id: '',
       iptvsub_plan_id: '',
+      ottsub_plan_id: '',
       price: '',
       margins: {},
       internet_amount: '', // '' = automatic split
+      ott_amount: '', // Internet + IPTV + OTT: the OTT part ('' = automatic)
+      _partText: undefined, // what is typed in the IPTV / OTT part box (the Internet part follows)
+      // discount on each part: price = parts - discounts (combo_discount.php)
+      disc_internet: '',
+      disc_iptv: '',
+      disc_ott: '',
       is_active: true,
       _autoName: false,
       _autoPrice: false,
@@ -1596,9 +1791,13 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     if (!comboPlansPartner) return;
     setEditingComboPlan(comboItem);
     setComboForm({
+      plan_group_id: comboItem.plan_group_id ? String(comboItem.plan_group_id) : '',
+      plan_name: '',
       combo_name: comboItem.combo_name || '',
       isub_plan_id: String(comboItem.isub_plan_id || comboItem.internet?.sub_plan_id || ''),
       iptvsub_plan_id: String(comboItem.iptvsub_plan_id || comboItem.iptv?.sub_plan_id || ''),
+      combo_type: comboItem.combo_type === 'ott' || comboItem.combo_type === 'iptv_ott' ? comboItem.combo_type : 'iptv',
+      ottsub_plan_id: String(comboItem.ott?.sub_plan_id || ''),
       // with admins above the operator the box is the super admin price (operator price = it + margins)
       price: (() => {
         const v = comboItem.sa_price !== undefined && comboItem.sa_price !== null ? comboItem.sa_price : comboItem.price;
@@ -1607,6 +1806,9 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
       margins: Object.fromEntries(Object.entries(comboItem.margins && typeof comboItem.margins === 'object' ? comboItem.margins : {}).map(([k, v]) => [k, String(v)])),
       is_active: comboItem.is_active !== false && comboItem.is_active !== 0 && comboItem.is_active !== '0',
       internet_amount: comboItem.internet_amount !== undefined && comboItem.internet_amount !== null ? String(comboItem.internet_amount) : '',
+      ott_amount: comboItem.ott_amount !== undefined && comboItem.ott_amount !== null ? String(comboItem.ott_amount) : '',
+      _partText: undefined,
+      ...comboDiscountsFromItem(comboItem),
       _autoName: false,
       _autoPrice: false,
     });
@@ -1614,25 +1816,29 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     await fetchComboOptions(comboPlansPartner.partner_id || comboPlansPartner.id);
   };
 
-  const handleSelectSubPlanInComboForm = (field, val, inetList, iptvList) => {
+  const handleSelectSubPlanInComboForm = (field, val, inetList, partList, ottList = []) => {
+    // partList: the IPTV DPO list (Internet + IPTV / Internet + IPTV + OTT) or the OTT list (Internet + OTT);
+    // ottList: the OTT list of an Internet + IPTV + OTT combo
+    const isOtt = comboForm.combo_type === 'ott';
+    const isTri = comboForm.combo_type === 'iptv_ott';
+    const partField = isOtt ? 'ottsub_plan_id' : 'iptvsub_plan_id';
     const newInetId = field === 'isub_plan_id' ? val : comboForm.isub_plan_id;
-    const newIptvId = field === 'iptvsub_plan_id' ? val : comboForm.iptvsub_plan_id;
+    const newIptvId = field === partField ? val : comboForm[partField];
+    const newOttId = field === 'ottsub_plan_id' ? val : comboForm.ottsub_plan_id;
     const selInet = inetList.find((i) => String(i.sub_plan_id) === String(newInetId));
-    const selIptv = iptvList.find((i) => String(i.sub_plan_id) === String(newIptvId));
+    const selIptv = partList.find((i) => String(i.sub_plan_id) === String(newIptvId));
+    const selOtt = isTri ? ottList.find((i) => String(i.sub_plan_id) === String(newOttId)) : null;
 
     setComboForm((prev) => {
       const updated = { ...prev, [field]: val };
-      if (selInet && selIptv) {
+      if (selInet && selIptv && (!isTri || selOtt)) {
         if (!prev.combo_name || prev._autoName) {
-          updated.combo_name = `${selInet.plan_name} + ${selIptv.plan_name}`;
+          updated.combo_name = `${selInet.plan_name} + ${selIptv.plan_name}${selOtt ? ` + ${selOtt.plan_name}` : ''}`;
           updated._autoName = true;
         }
-        if (!prev.price || prev._autoPrice) {
-          // internet + (DPO + FTA) for as many months as the internet plan (the super admin can edit it)
-          const sumPrice = Number(selInet.price || 0) + Number(selIptv.price || 0) * comboMonthsOf(selInet.validity);
-          updated.price = (Math.round(sumPrice * 100) / 100).toFixed(2); // no 636.0799999…
-          updated._autoPrice = true;
-        }
+        // the price is the parts' prices minus their discounts (never typed)
+        const pp = comboPartsOf(updated, inetList, partList, ottList);
+        if (pp) updated.price = pp.total.toFixed(2);
       }
       return updated;
     });
@@ -1652,31 +1858,37 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
 
   const handleSaveCombo = async () => {
     if (!comboPlansPartner) return;
+    if (comboGroupsReady && !comboForm.plan_group_id && !(comboForm.plan_name || '').trim()) {
+      toast.error('Choose the plan, or type the new plan name.');
+      return;
+    }
     if (!comboForm.combo_name.trim()) {
-      toast.error('Please enter a combo plan name.');
+      toast.error(comboGroupsReady ? 'Please enter the sub plan name.' : 'Please enter a combo plan name.');
       return;
     }
     if (!comboForm.isub_plan_id) {
       toast.error('Please select an Internet broadband subplan.');
       return;
     }
-    if (!comboForm.iptvsub_plan_id) {
+    const isOttCombo = comboForm.combo_type === 'ott';
+    const isTriCombo = comboForm.combo_type === 'iptv_ott';
+    if (!isOttCombo && !comboForm.iptvsub_plan_id) {
       toast.error('Please select an IPTV subplan.');
       return;
     }
-    if (!comboForm.price || isNaN(Number(comboForm.price))) {
-      toast.error('Please enter a valid combo price.');
+    if ((isOttCombo || isTriCombo) && !comboForm.ottsub_plan_id) {
+      toast.error('Please select an OTT package.');
       return;
     }
-    const inetPart = String(comboForm.internet_amount ?? '').trim();
-    if (inetPart !== '') {
-      const opPrice = comboAdminChain.length ? comboOperatorTotal() : Number(comboForm.price);
-      if (isNaN(Number(inetPart)) || Number(inetPart) < 0 || Number(inetPart) > opPrice) {
-        toast.error(`The Internet part must be between ₹0 and the combo price (₹${opPrice.toFixed(2)}).`);
-        return;
-      }
+    if (comboForm.price === '' || isNaN(Number(comboForm.price)) || Number(comboForm.price) < 0) {
+      toast.error('Choose the plans: the combo price is made from their prices and discounts.');
+      return;
     }
-
+    const badDisc = ['internet', 'iptv', 'ott'].find((k) => comboForm[`disc_${k}`] !== '' && (isNaN(Number(comboForm[`disc_${k}`])) || Number(comboForm[`disc_${k}`]) < 0));
+    if (badDisc) {
+      toast.error('A discount must be ₹0 or more.');
+      return;
+    }
     setSavingCombo(true);
     try {
       const pId = comboPlansPartner.partner_id || comboPlansPartner.id;
@@ -1684,12 +1896,23 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
         partner_id: Number(pId),
         combo_name: comboForm.combo_name.trim(),
         isub_plan_id: Number(comboForm.isub_plan_id),
-        iptvsub_plan_id: Number(comboForm.iptvsub_plan_id),
+        ...(isOttCombo
+          ? { combo_type: 'ott', ottsub_plan_id: Number(comboForm.ottsub_plan_id) }
+          : isTriCombo
+            ? { combo_type: 'iptv_ott', iptvsub_plan_id: Number(comboForm.iptvsub_plan_id), ottsub_plan_id: Number(comboForm.ottsub_plan_id) }
+            : { iptvsub_plan_id: Number(comboForm.iptvsub_plan_id) }),
         price: Number(comboForm.price),
         is_active: comboForm.is_active ? 1 : 0,
-        // Internet part of the price (separate wallets: from the Internet wallet; the rest from IPTV). null = automatic
-        internet_amount: inetPart === '' ? null : Math.round(Number(inetPart) * 100) / 100,
+        // discount on each part: the server makes the price (parts - discounts) and the wallet split from them
+        discounts: {
+          internet: Number(comboForm.disc_internet) || 0,
+          ...(isOttCombo ? {} : { iptv: Number(comboForm.disc_iptv) || 0 }),
+          ...(isOttCombo || isTriCombo ? { ott: Number(comboForm.disc_ott) || 0 } : {}),
+        },
       };
+      // its Plan: the one chosen, or a new one by name
+      if (comboForm.plan_group_id) payload.plan_group_id = Number(comboForm.plan_group_id);
+      else if ((comboForm.plan_name || '').trim()) payload.plan_name = comboForm.plan_name.trim();
       if (comboAdminChain.length) {
         payload.sa_price = Number(comboForm.price);
         payload.margins = comboMarginsOut();
@@ -1705,7 +1928,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
       }
 
       if (res.data?.success !== false) {
-        toast.success(editingComboPlan ? 'Combo plan updated successfully!' : 'Combo plan created successfully!');
+        toast.success(editingComboPlan ? 'Sub plan updated.' : 'Sub plan created.');
         setIsComboModalOpen(false);
         handleOpenComboPlans(comboPlansPartner);
       } else {
@@ -1735,6 +1958,31 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     } catch (e) {
       toast.error('Failed to update combo plan status.');
     }
+  };
+
+  // a whole Plan: switch all its Sub plans on / off, rename, delete when empty
+  const handleTogglePlan = async (g) => {
+    const res = await OneBssApi.updateComboPlanGroup({ plan_group_id: g.plan_group_id, is_active: g.is_active ? 0 : 1 });
+    if (res.data?.success !== false && res.ok !== false) {
+      toast.success(res.data?.message || 'Plan updated.');
+      handleOpenComboPlans(comboPlansPartner);
+    } else toast.error(res.data?.message || 'Could not update the plan.');
+  };
+  const handleRenamePlan = async (g) => {
+    const name = typeof window !== 'undefined' ? window.prompt('Plan name', g.plan_name) : null;
+    if (name === null || !name.trim() || name.trim() === g.plan_name) return;
+    const res = await OneBssApi.updateComboPlanGroup({ plan_group_id: g.plan_group_id, plan_name: name.trim() });
+    if (res.data?.success !== false && res.ok !== false) {
+      toast.success(res.data?.message || 'Plan renamed.');
+      handleOpenComboPlans(comboPlansPartner);
+    } else toast.error(res.data?.message || 'Could not rename the plan.');
+  };
+  const handleDeletePlan = async (g) => {
+    const res = await OneBssApi.deleteComboPlanGroup(g.plan_group_id);
+    if (res.data?.success !== false && res.ok !== false) {
+      toast.success('Plan deleted.');
+      handleOpenComboPlans(comboPlansPartner);
+    } else toast.error(res.data?.message || 'Could not delete the plan.');
   };
 
   const handleDeleteCombo = async (comboId) => {
@@ -1825,6 +2073,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
       const impUser = {
         username: claims.username || data.impersonating?.username || '',
         partner_name: claims.partner_name || data.impersonating?.partner_name || partner.partner_name,
+        company_name: claims.company_name || partner.company_name || '',
         partner_id: claims.partner_id || pId,
         role: String(claims.role || data.impersonating?.role || '').toLowerCase(),
         is_impersonation: true,
@@ -2053,6 +2302,10 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
           ? freshData.branches
           : (Array.isArray(freshData.data) ? freshData.data : (Array.isArray(freshData) ? freshData : []));
         setAvailableBranches(freshBranches);
+        // ticks follow what the server has (the first sync gives the operator all its branches)
+        setSelectedBranchIds(freshBranches
+          .filter((b) => b.is_assigned === true || b.is_assigned == 1)
+          .map((b) => (b.branch_id !== undefined && b.branch_id !== null ? b.branch_id : (b.id !== undefined && b.id !== null ? b.id : b.branch_code))));
       } else {
         toast.info(data.message || 'Branch sync completed.');
       }
@@ -2083,6 +2336,33 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     }
   };
 
+  const startOperatorSetup = (partner) => {
+    if (!partner || !(partner.partner_id || partner.id)) return;
+    setSetupFlow({ partner, step: 'pg' });
+    setPgGatewaysPartner(partner);
+  };
+  // a step's window closed (saved or skipped): open the next one
+  const prevSetupOpen = React.useRef({ kyc: false, iptv: false });
+  useEffect(() => {
+    if (!setupFlow) { prevSetupOpen.current = { kyc: false, iptv: false }; return; }
+    const was = prevSetupOpen.current;
+    if (setupFlow.step === 'kyc' && was.kyc && !kycPartner) {
+      setSetupFlow({ ...setupFlow, step: 'iptv' });
+      handleOpenAssignBranches(setupFlow.partner);
+    } else if (setupFlow.step === 'iptv' && was.iptv && !branchPartner) {
+      toast.success(`${setupFlow.partner.partner_name || 'The operator'} is set up.`);
+      setSetupFlow(null);
+    }
+    prevSetupOpen.current = { kyc: !!kycPartner, iptv: !!branchPartner };
+  }, [kycPartner, branchPartner, setupFlow]); // eslint-disable-line react-hooks/exhaustive-deps
+  const closePgGateways = () => {
+    setPgGatewaysPartner(null);
+    if (setupFlow && setupFlow.step === 'pg') {
+      setSetupFlow({ ...setupFlow, step: 'kyc' });
+      handleOpenKycProviders(setupFlow.partner);
+    }
+  };
+
   const renderKycProvidersModal = () => {
     if (!kycPartner) return null;
     const providers = [
@@ -2101,6 +2381,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                   <Feather name="user-check" size={18} color="#f65cf4" />
                 </View>
                 <View>
+                  {setupStepLabel('kyc') ? <Text style={{ fontSize: 11, fontWeight: '800', color: '#f65cf4', letterSpacing: 0.4 }}>{setupStepLabel('kyc').toUpperCase()}</Text> : null}
                   <Text style={{ fontSize: 16, fontWeight: '700', color: COLORS.textMain || '#ffffff' }}>Assign KYC Providers</Text>
                   <Text style={{ fontSize: 12, color: COLORS.textMuted || '#94a3b8' }}>
                     {kycPartner.partner_name || kycPartner.company_name} (#{kycPartner.partner_id || kycPartner.id})
@@ -2160,7 +2441,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                 onPress={() => setKycPartner(null)}
                 disabled={savingKycProviders}
               >
-                <Text style={styles.btnSecondaryText}>Cancel</Text>
+                <Text style={styles.btnSecondaryText}>{setupStepLabel('kyc') ? 'Skip' : 'Cancel'}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.btnPrimary, { backgroundColor: '#f65cf4' }]}
@@ -2196,7 +2477,8 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                   <Feather name="git-branch" size={18} color="#06b6d4" />
                 </View>
                 <View>
-                  <Text style={{ fontSize: 16, fontWeight: '700', color: COLORS.textMain || '#ffffff' }}>Assign Branches</Text>
+                  {setupStepLabel('iptv') ? <Text style={{ fontSize: 11, fontWeight: '800', color: '#06b6d4', letterSpacing: 0.4 }}>{setupStepLabel('iptv').toUpperCase()}</Text> : null}
+                  <Text style={{ fontSize: 16, fontWeight: '700', color: COLORS.textMain || '#ffffff' }}>Assign IPTV Branches</Text>
                   <Text style={{ fontSize: 12, color: COLORS.textMuted || '#94a3b8' }}>
                     {branchPartner.partner_name || branchPartner.company_name} (#{branchPartner.partner_id || branchPartner.id})
                   </Text>
@@ -2309,7 +2591,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                 onPress={() => setBranchPartner(null)}
                 disabled={savingBranches}
               >
-                <Text style={styles.btnSecondaryText}>Cancel</Text>
+                <Text style={styles.btnSecondaryText}>{setupStepLabel('iptv') ? 'Skip' : 'Cancel'}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.btnPrimary, { backgroundColor: '#06b6d4' }]}
@@ -2334,7 +2616,16 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
 
   const renderComboModal = () => {
     if (!isComboModalOpen) return null;
-    const { inetList, iptvList } = flattenComboOptions(comboPlanOptions);
+    const { inetList, iptvList: dpoList, ottList } = flattenComboOptions(comboPlanOptions);
+    const isOttCombo = comboForm.combo_type === 'ott';
+    const isTriCombo = comboForm.combo_type === 'iptv_ott'; // Internet + IPTV + OTT
+    // the second part: IPTV DPO (Internet + IPTV) or OTT package (Internet + OTT); a third: OTT (Internet + IPTV + OTT)
+    const iptvList = isOttCombo ? ottList : dpoList;
+    const ottDropdownOpts = ottList.map((i) => ({ value: String(i.sub_plan_id), label: i.display_name }));
+    const selOttTri = isTriCombo ? ottList.find((i) => String(i.sub_plan_id) === String(comboForm.ottsub_plan_id)) : null;
+    const partField = isOttCombo ? 'ottsub_plan_id' : 'iptvsub_plan_id';
+    const partLabel = isOttCombo ? 'OTT' : 'IPTV';
+    const comboMonths = (v) => (isOttCombo ? 1 : comboMonthsOf(v));
     const inetDropdownOpts = inetList.map((i) => ({ value: String(i.sub_plan_id), label: i.display_name }));
     const iptvDropdownOpts = iptvList.map((i) => ({ value: String(i.sub_plan_id), label: i.display_name }));
 
@@ -2354,7 +2645,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                 </View>
                 <View>
                   <Text style={{ fontSize: 17, fontWeight: '700', color: COLORS.textMain || '#ffffff' }}>
-                    {editingComboPlan ? 'Edit Combo Plan' : 'Create New Combo Plan'}
+                    {editingComboPlan ? 'Edit Sub Plan' : comboForm.plan_group_id ? 'Add Sub Plan' : 'New Combo Plan'}
                   </Text>
                   <Text style={{ fontSize: 12, color: COLORS.textMuted || '#94a3b8' }}>
                     Partner #{comboPlansPartner?.partner_id} ({comboPlansPartner?.partner_name})
@@ -2373,6 +2664,54 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
               </View>
             ) : (
               <ScrollView style={{ maxHeight: 440 }} contentContainerStyle={{ gap: 14 }}>
+                {/* Combo type: Internet + IPTV, Internet + OTT or Internet + IPTV + OTT (fixed once created) */}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', backgroundColor: '#f1f5f9', borderRadius: 10, padding: 3, alignSelf: 'flex-start' }}>
+                  {[['iptv', 'Internet + IPTV', 'tv'], ['ott', 'Internet + OTT', 'play-circle'], ['iptv_ott', 'Internet + IPTV + OTT', 'layers']].map(([t, label, icon]) => {
+                    const on = comboForm.combo_type === t || (!comboForm.combo_type && t === 'iptv');
+                    return (
+                      <TouchableOpacity
+                        key={t}
+                        disabled={!!editingComboPlan || (!!comboForm.plan_group_id && !on)}
+                        onPress={() => setComboForm((prev) => ({ ...prev, combo_type: t, plan_group_id: prev.combo_type === t ? prev.plan_group_id : '', iptvsub_plan_id: '', ottsub_plan_id: '', ...(prev._autoName ? { combo_name: '' } : {}), ...(prev._autoPrice ? { price: '' } : {}) }))}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, height: 32, borderRadius: 8, backgroundColor: on ? '#ec4899' : 'transparent', opacity: (editingComboPlan || comboForm.plan_group_id) && !on ? 0.4 : 1 }}
+                      >
+                        <Feather name={icon} size={13} color={on ? '#fff' : '#475569'} />
+                        <Text style={{ fontSize: 12.5, fontWeight: '700', color: on ? '#fff' : '#475569' }}>{label}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {/* the Plan this Sub plan belongs to (combo_plan_groups) */}
+                {comboGroupsReady ? (() => {
+                  const type = comboForm.combo_type || 'iptv';
+                  const plans = comboPlanGroups.filter((g) => (g.combo_type || 'iptv') === type);
+                  const isNew = !comboForm.plan_group_id;
+                  return (
+                    <View>
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.textMuted || '#94a3b8', marginBottom: 6 }}>PLAN *</Text>
+                      <SearchSelect
+                        value={isNew ? '__new' : comboForm.plan_group_id}
+                        options={[...plans.map((g) => ({ value: String(g.plan_group_id), label: g.plan_name, sub: `${g.sub_plans} sub plan${g.sub_plans === 1 ? '' : 's'}` })), { value: '__new', label: '+ New plan', sub: 'Type its name below' }]}
+                        onChange={(val) => setComboForm((prev) => ({ ...prev, plan_group_id: val === '__new' ? '' : String(val) }))}
+                        placeholder="Choose the plan…"
+                        searchPlaceholder="Search plan…"
+                        emptyText="No plan matches"
+                        accent="#ec4899"
+                      />
+                      {isNew ? (
+                        <TextInput
+                          style={{ marginTop: 8, height: 42, backgroundColor: COLORS.bgPrimary || '#0f172a', borderRadius: 8, borderWidth: 1, borderColor: COLORS.border || '#334155', paddingHorizontal: 12, color: COLORS.textMain || '#ffffff', fontSize: 14 }}
+                          value={comboForm.plan_name || ''}
+                          onChangeText={(text) => setComboForm((prev) => ({ ...prev, plan_name: text }))}
+                          placeholder="New plan name, e.g. POL_HomeFi-30M + TELUGU SD"
+                          placeholderTextColor={COLORS.textMuted || '#64748b'}
+                        />
+                      ) : null}
+                    </View>
+                  );
+                })() : null}
+
                 {/* Broadband Subplan Picker */}
                 <View>
                   <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.textMuted || '#94a3b8', marginBottom: 6 }}>
@@ -2381,7 +2720,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                   <SearchSelect
                     value={comboForm.isub_plan_id}
                     options={inetDropdownOpts}
-                    onChange={(val) => handleSelectSubPlanInComboForm('isub_plan_id', val, inetList, iptvList)}
+                    onChange={(val) => handleSelectSubPlanInComboForm('isub_plan_id', val, inetList, iptvList, ottList)}
                     placeholder="Choose Broadband Plan & Subplan…"
                     searchPlaceholder="Search internet plan, sub plan or days…"
                     emptyText="No internet plan matches"
@@ -2392,23 +2731,41 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                 {/* IPTV Subplan Picker */}
                 <View>
                   <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.textMuted || '#94a3b8', marginBottom: 6 }}>
-                    SELECT IPTV PACK / SUBPLAN *
+                    {isOttCombo ? 'SELECT OTT PACKAGE & DURATION *' : 'SELECT IPTV PACK / SUBPLAN *'}
                   </Text>
                   <SearchSelect
-                    value={comboForm.iptvsub_plan_id}
+                    value={comboForm[partField]}
                     options={iptvDropdownOpts}
-                    onChange={(val) => handleSelectSubPlanInComboForm('iptvsub_plan_id', val, inetList, iptvList)}
-                    placeholder="Choose IPTV Pack & Subplan…"
-                    searchPlaceholder="Search DPO package…"
-                    emptyText="No IPTV pack matches"
+                    onChange={(val) => handleSelectSubPlanInComboForm(partField, val, inetList, iptvList, ottList)}
+                    placeholder={isOttCombo ? 'Choose OTT package & duration…' : 'Choose IPTV Pack & Subplan…'}
+                    searchPlaceholder={isOttCombo ? 'Search OTT package…' : 'Search DPO package…'}
+                    emptyText={isOttCombo ? 'No OTT package is assigned' : 'No IPTV pack matches'}
                     accent="#ec4899"
                   />
                 </View>
 
+                {/* OTT package of an Internet + IPTV + OTT combo */}
+                {isTriCombo ? (
+                  <View>
+                    <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.textMuted || '#94a3b8', marginBottom: 6 }}>
+                      SELECT OTT PACKAGE & DURATION *
+                    </Text>
+                    <SearchSelect
+                      value={comboForm.ottsub_plan_id}
+                      options={ottDropdownOpts}
+                      onChange={(val) => handleSelectSubPlanInComboForm('ottsub_plan_id', val, inetList, iptvList, ottList)}
+                      placeholder="Choose OTT package & duration…"
+                      searchPlaceholder="Search OTT package…"
+                      emptyText="No OTT package is assigned"
+                      accent="#ec4899"
+                    />
+                  </View>
+                ) : null}
+
                 {/* Combo Plan Name */}
                 <View>
                   <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.textMuted || '#94a3b8', marginBottom: 6 }}>
-                    COMBO PLAN NAME *
+                    {comboGroupsReady ? 'SUB PLAN NAME *' : 'COMBO PLAN NAME *'}
                   </Text>
                   <TextInput
                     style={{
@@ -2428,29 +2785,68 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                   />
                 </View>
 
-                {/* Combo Price */}
-                <View>
-                  <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.textMuted || '#94a3b8', marginBottom: 6 }}>
-                    {comboAdminChain.length ? 'SUPER ADMIN PRICE (₹) *' : 'COMBO PRICE (₹) *'}
-                  </Text>
-                  <TextInput
-                    style={{
-                      height: 42,
-                      backgroundColor: COLORS.bgPrimary || '#0f172a',
-                      borderRadius: 8,
-                      borderWidth: 1,
-                      borderColor: COLORS.border || '#334155',
-                      paddingHorizontal: 12,
-                      color: COLORS.textMain || '#ffffff',
-                      fontSize: 14,
-                    }}
-                    value={comboForm.price}
-                    onChangeText={(text) => setComboForm((prev) => ({ ...prev, price: text, _autoPrice: false }))}
-                    placeholder="e.g. 749"
-                    keyboardType="numeric"
-                    placeholderTextColor={COLORS.textMuted || '#64748b'}
-                  />
-                </View>
+                {/* Price: each part's price - the discount given on it = the combo price */}
+                {(() => {
+                  const pp = comboPartsOf(comboForm, inetList, iptvList, ottList);
+                  if (!pp) {
+                    return (
+                      <View style={{ padding: 12, borderRadius: 8, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0' }}>
+                        <Text style={{ fontSize: 12, color: '#64748b' }}>Choose the plans: the combo price is made from their prices and the discount you give on each.</Text>
+                      </View>
+                    );
+                  }
+                  const setDisc = (key, text) => setComboForm((prev) => {
+                    const next = { ...prev, [`disc_${key}`]: text.replace(/[^0-9.]/g, '') };
+                    const np = comboPartsOf(next, inetList, iptvList, ottList);
+                    return np ? { ...next, price: np.total.toFixed(2) } : next;
+                  });
+                  const fullPrice = pp.parts.reduce((a, x) => a + x.price, 0);
+                  const discTotal = pp.parts.reduce((a, x) => a + x.disc, 0);
+                  const m2 = (v) => `₹${Number(v).toFixed(2)}`;
+                  return (
+                    <View style={{ padding: 12, borderRadius: 10, backgroundColor: 'rgba(236,72,153,0.04)', borderWidth: 1, borderColor: 'rgba(236,72,153,0.25)', gap: 8 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#be185d' }}>{comboAdminChain.length ? 'SUPER ADMIN PRICE · DISCOUNT PER PART' : 'COMBO PRICE · DISCOUNT PER PART'}</Text>
+                      <View style={{ flexDirection: 'row', paddingBottom: 4, borderBottomWidth: 1, borderBottomColor: 'rgba(236,72,153,0.15)' }}>
+                        <Text style={{ flex: 1, fontSize: 11, fontWeight: '700', color: '#64748b' }}>PART</Text>
+                        <Text style={{ width: 86, fontSize: 11, fontWeight: '700', color: '#64748b', textAlign: 'right' }}>PRICE</Text>
+                        <Text style={{ width: 104, fontSize: 11, fontWeight: '700', color: '#64748b', textAlign: 'right' }}>DISCOUNT ₹</Text>
+                        <Text style={{ width: 86, fontSize: 11, fontWeight: '700', color: '#64748b', textAlign: 'right' }}>NET</Text>
+                      </View>
+                      {pp.parts.map((x) => {
+                        const bad = x.disc < 0 || x.disc > x.price;
+                        return (
+                          <View key={x.key} style={{ flexDirection: 'row', alignItems: 'center' }}>
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text style={{ fontSize: 13, fontWeight: '700', color: COLORS.textMain }}>{x.label}</Text>
+                              <Text style={{ fontSize: 11, color: COLORS.textMuted }} numberOfLines={1}>{x.sub}</Text>
+                            </View>
+                            <Text style={{ width: 86, fontSize: 13, color: COLORS.textMain, textAlign: 'right' }}>{m2(x.price)}</Text>
+                            <View style={{ width: 104, alignItems: 'flex-end' }}>
+                              <TextInput
+                                style={{ width: 90, height: 34, borderRadius: 8, borderWidth: 1, borderColor: bad ? '#fca5a5' : (COLORS.border || '#334155'), paddingHorizontal: 8, textAlign: 'right', fontSize: 13, fontWeight: '700', color: '#be185d', backgroundColor: '#ffffff' }}
+                                value={String(comboForm[`disc_${x.key}`] ?? '')}
+                                onChangeText={(t) => setDisc(x.key, t)}
+                                placeholder="0"
+                                keyboardType="numeric"
+                                placeholderTextColor="#94a3b8"
+                              />
+                            </View>
+                            <Text style={{ width: 86, fontSize: 13, fontWeight: '800', color: bad ? '#dc2626' : COLORS.textMain, textAlign: 'right' }}>{m2(x.net)}</Text>
+                          </View>
+                        );
+                      })}
+                      <View style={{ flexDirection: 'row', alignItems: 'center', paddingTop: 8, borderTopWidth: 1, borderTopColor: 'rgba(236,72,153,0.2)' }}>
+                        <Text style={{ flex: 1, fontSize: 13, fontWeight: '800', color: COLORS.textMain }}>{comboAdminChain.length ? 'Super admin price' : 'Combo price'}</Text>
+                        <Text style={{ width: 86, fontSize: 12, color: '#64748b', textAlign: 'right', textDecorationLine: discTotal > 0 ? 'line-through' : 'none' }}>{m2(fullPrice)}</Text>
+                        <Text style={{ width: 104, fontSize: 12, fontWeight: '700', color: '#be185d', textAlign: 'right' }}>{discTotal > 0 ? `- ${m2(discTotal)}` : ''}</Text>
+                        <Text style={{ width: 86, fontSize: 16, fontWeight: '800', color: '#db2777', textAlign: 'right' }}>{m2(pp.total)}</Text>
+                      </View>
+                      <Text style={{ fontSize: 11, color: COLORS.textMuted }}>
+                        {`Each part's net is what its wallet pays (separate wallets). At recharge the operator sees each part's discount; it is saved as "Discount given".${!isOttCombo ? ' FTA goes with the DPO and is inside the IPTV part.' : ''}`}
+                      </Text>
+                    </View>
+                  );
+                })()}
 
                 {/* Admin margins on this combo (one per level above the operator) */}
                 {comboAdminChain.length ? (
@@ -2480,69 +2876,6 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                     <Text style={{ fontSize: 11, color: COLORS.textMuted }}>The operator pays this price; each level gets its margin in its wallet on every recharge of this combo.</Text>
                   </View>
                 ) : null}
-
-                {/* Price check: separate prices vs the combo price */}
-                {(() => {
-                  const selI = inetList.find((i) => String(i.sub_plan_id) === String(comboForm.isub_plan_id));
-                  const selT = iptvList.find((i) => String(i.sub_plan_id) === String(comboForm.iptvsub_plan_id));
-                  if (!selI || !selT) return null;
-                  const months = comboMonthsOf(selI.validity);
-                  const separate = Number(selI.price || 0) + Number(selT.price || 0) * months;
-                  const combo = comboAdminChain.length ? comboOperatorTotal() : Number(comboForm.price || 0);
-                  const saving = separate - combo;
-                  return (
-                    <View style={{ padding: 10, borderRadius: 8, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', gap: 4 }}>
-                      <Text style={{ fontSize: 12, color: '#475569' }}>
-                        Internet ₹{Number(selI.price || 0).toFixed(2)} + IPTV {selT.fta_in_dpo ? `(DPO + FTA) ₹${Number(selT.price || 0).toFixed(2)}` : `(DPO ₹${Number(selT.dpo_price ?? selT.price ?? 0).toFixed(2)}${selT.fta_price ? ` + FTA ₹${Number(selT.fta_price).toFixed(2)}` : ''})`}{months > 1 ? ` × ${months} months` : ''} = <Text style={{ fontWeight: '800' }}>₹{separate.toFixed(2)}</Text> separately
-                      </Text>
-                      <Text style={{ fontSize: 11, color: '#64748b' }}>
-                        FTA goes with the DPO and is included in the combo price{months > 1 ? `; IPTV for ${months} months. Add-ons are charged × ${months} months on top` : ''}.
-                      </Text>
-                      {combo > 0 ? (
-                        <Text style={{ fontSize: 12, fontWeight: '700', color: saving >= 0 ? '#047857' : '#dc2626' }}>
-                          {saving >= 0 ? `Customer saves ₹${saving.toFixed(2)} with this combo` : `Combo is ₹${Math.abs(saving).toFixed(2)} more than buying separately`}
-                        </Text>
-                      ) : null}
-                    </View>
-                  );
-                })()}
-
-                {/* Wallet split: how much of the combo price is Internet and how much IPTV */}
-                {(() => {
-                  const selI = inetList.find((i) => String(i.sub_plan_id) === String(comboForm.isub_plan_id));
-                  const selT = iptvList.find((i) => String(i.sub_plan_id) === String(comboForm.iptvsub_plan_id));
-                  const opPrice = comboAdminChain.length ? comboOperatorTotal() : Number(comboForm.price || 0);
-                  if (!selI || !selT || !(opPrice > 0)) return null;
-                  const months = comboMonthsOf(selI.validity);
-                  const partsTotal = Number(selI.price || 0) + Number(selT.price || 0) * months;
-                  const autoInet = partsTotal > 0 ? Math.round((opPrice * Number(selI.price || 0) / partsTotal) * 100) / 100 : Math.round((opPrice / 2) * 100) / 100;
-                  const raw = String(comboForm.internet_amount ?? '').trim();
-                  const inet = raw === '' ? autoInet : Number(raw);
-                  const bad = raw !== '' && (isNaN(inet) || inet < 0 || inet > opPrice);
-                  const iptv = Math.round((opPrice - (isNaN(inet) ? 0 : inet)) * 100) / 100;
-                  return (
-                    <View style={{ padding: 12, borderRadius: 8, backgroundColor: 'rgba(2,132,199,0.05)', borderWidth: 1, borderColor: 'rgba(2,132,199,0.25)', gap: 8 }}>
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#0369a1' }}>WALLET SPLIT OF THE COMBO PRICE</Text>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                        <Text style={{ fontSize: 13, fontWeight: '600', color: COLORS.textMain, minWidth: 110 }}>Internet part ₹</Text>
-                        <TextInput
-                          style={{ width: 120, height: 36, borderRadius: 8, borderWidth: 1, borderColor: bad ? '#fca5a5' : (COLORS.border || '#334155'), paddingHorizontal: 10, textAlign: 'right', fontSize: 14, fontWeight: '700', color: COLORS.textMain, backgroundColor: '#ffffff' }}
-                          value={String(comboForm.internet_amount ?? '')}
-                          onChangeText={(text) => setComboForm((prev) => ({ ...prev, internet_amount: text.replace(/[^0-9.]/g, '') }))}
-                          placeholder={autoInet.toFixed(2)}
-                          keyboardType="numeric"
-                          placeholderTextColor="#94a3b8"
-                        />
-                        <Text style={{ fontSize: 13, color: COLORS.textMain }}>IPTV part <Text style={{ fontWeight: '800' }}>₹{bad ? '—' : iptv.toFixed(2)}</Text></Text>
-                      </View>
-                      <Text style={{ fontSize: 11, color: bad ? '#dc2626' : (COLORS.textMuted || '#64748b') }}>
-                        {bad
-                          ? `The Internet part must be between ₹0 and ₹${opPrice.toFixed(2)}.`
-                          : `${raw === '' ? 'Empty = automatic (in proportion to the plans\' prices). ' : ''}Operators with separate wallets pay the Internet part from the Internet wallet and the IPTV part from the IPTV wallet (saved as combo recharges); single wallet: the whole price from it.`}
-                      </Text>
-                    </View>
-                  );
-                })()}
 
                 {/* Active Toggle */}
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
@@ -2588,7 +2921,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                   <>
                     <Feather name="check" size={14} color="#ffffff" />
                     <Text style={{ fontSize: 13, fontWeight: '700', color: '#ffffff' }}>
-                      {editingComboPlan ? 'Update Combo' : 'Create Combo'}
+                      {editingComboPlan ? 'Save Sub Plan' : comboGroupsReady ? 'Create Sub Plan' : 'Create Combo'}
                     </Text>
                   </>
                 )}
@@ -2880,6 +3213,17 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     return matchType && matchQuery;
   });
 
+  // 0. ADD OPERATOR PAGE
+  if (addOperatorOpen) {
+    return (
+      <AddOperatorPage
+        initialParentId={addOperatorOpen.parentId}
+        onClose={() => setAddOperatorOpen(false)}
+        onCreated={() => { setReviewSignal((n) => n + 1); fetchPartners(); }}
+      />
+    );
+  }
+
   // 1. CREATE ACCOUNT SCREEN
   if (isCreateOpen) {
     return (
@@ -2889,9 +3233,10 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
         initialRole={createRole}
         canCreateAdmin={isSuperAdminUser}
         parentId={createParentId}
-        onAccountCreated={(p) => {
+        onAccountCreated={(p, msg, role) => {
           handleCloseCreate();
           handleAccountCreated(p);
+          if (role === 'operator') startOperatorSetup(p); // then gateways -> KYC -> IPTV branches
         }}
       />
     );
@@ -3398,17 +3743,6 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     return <OttPlansPage partner={ottPlansPartner} onBack={() => setOttPlansPartner(null)} />;
   }
 
-  if (customerPricesPartner) {
-    return (
-      <CustomerPricesPage
-        partnerId={customerPricesPartner.partner_id}
-        partnerName={customerPricesPartner.partner_name}
-        readOnly={!isSuperAdminUser}
-        onBack={() => setCustomerPricesPartner(null)}
-      />
-    );
-  }
-
   if (iptvPlansPartner) {
     const mappedCount = selectedIptvPlanIds.length;
     return (
@@ -3569,14 +3903,31 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   }
 
   // 5.5 FULL SCREEN COMBO PLANS CATALOG VIEW
+  // Combo Plans > New Plan: the Plan + all its Sub plans (with discounts), as a page
+  if (comboPlansPartner && comboBuilderOpen) {
+    return (
+      <View style={{ flex: 1, backgroundColor: COLORS.bgPrimary }}>
+        <ComboPlanBuilderPage
+          partner={comboPlansPartner}
+          options={comboPlanOptions}
+          loading={loadingComboOptions}
+          onBack={() => setComboBuilderOpen(false)}
+          onSaved={() => { setComboBuilderOpen(false); handleOpenComboPlans(comboPlansPartner); }}
+          onSingle={() => { setComboBuilderOpen(false); handleOpenCreateCombo(); }}
+        />
+      </View>
+    );
+  }
+
   if (comboPlansPartner) {
     const filteredComboPlans = comboPlans.filter((item) => {
       const q = searchComboPlan.toLowerCase().trim();
       if (!q) return true;
       return (
         item.combo_name?.toLowerCase().includes(q) ||
+        (item.plan_name || '').toLowerCase().includes(q) ||
         (item.internet?.plan_name || item.internet_plan_name || '').toLowerCase().includes(q) ||
-        (item.iptv?.plan_name || item.iptv_plan_name || '').toLowerCase().includes(q) ||
+        (item.iptv?.plan_name || item.ott?.plan_name || item.iptv_plan_name || '').toLowerCase().includes(q) ||
         String(item.combo_id || item.id || '').includes(q)
       );
     });
@@ -3601,7 +3952,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                 <View style={{ flexShrink: 1, minWidth: 0 }}>
                   <Text style={{ fontSize: isMobile ? 18 : 22, fontWeight: '700', color: COLORS.textMain }}>Combo Plans</Text>
                   <Text style={{ fontSize: 13, color: COLORS.textMuted }}>
-                    Internet + IPTV bundles for {comboPlansPartner.partner_name} (#{comboPlansPartner.partner_id})
+                    Internet + IPTV, Internet + OTT and Internet + IPTV + OTT bundles for {comboPlansPartner.partner_name} (#{comboPlansPartner.partner_id})
                   </Text>
                 </View>
               </View>
@@ -3618,7 +3969,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                   />
                 </View>
 
-                {!readOnly ? (
+                {!readOnly && cAdd ? (
                 <TouchableOpacity
                   style={{
                     backgroundColor: '#ec4899',
@@ -3629,10 +3980,10 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                     alignItems: 'center',
                     gap: 8,
                   }}
-                  onPress={handleOpenCreateCombo}
+                  onPress={handleOpenComboBuilder}
                 >
                   <Feather name="plus" size={16} color="#ffffff" />
-                  <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '700' }}>Create Combo Plan</Text>
+                  <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '700' }}>New Plan</Text>
                 </TouchableOpacity>
                 ) : null}
               </View>
@@ -3651,10 +4002,10 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                 <Text style={{ fontSize: 13, color: COLORS.textMuted, textAlign: 'center', marginBottom: 16 }}>
                   {searchComboPlan ? 'No combo plans match your search query.' : 'No combo plans created for this partner yet.'}
                 </Text>
-                {!readOnly ? (
+                {!readOnly && cAdd ? (
                 <TouchableOpacity
                   style={{ backgroundColor: '#ec4899', paddingHorizontal: 18, paddingVertical: 10, borderRadius: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }}
-                  onPress={handleOpenCreateCombo}
+                  onPress={handleOpenComboBuilder}
                 >
                   <Feather name="plus" size={14} color="#ffffff" />
                   <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '700' }}>Create First Combo Plan</Text>
@@ -3666,17 +4017,16 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                 {(() => {
                   const chain = comboAdminChain;
                   const showMine = readOnly && chain.some((a) => String(a.partner_id) === String(user?.partner_id));
-                  const minW = 60 + 220 + 200 + 200 + 100 + (!readOnly && chain.length ? 120 + chain.length * 130 : 0) + (showMine ? 110 : 0) + 130 + 100 + (!readOnly ? 160 : 0) + 28;
+                  const minW = 60 + 220 + 200 + 200 + (!readOnly && chain.length ? 120 + chain.length * 130 : 0) + (showMine ? 110 : 0) + 130 + 100 + (!readOnly ? 160 : 0) + 28;
                   const money = (v) => `₹${Number(v || 0).toFixed(2)}`;
                   return (
                 <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={{ minWidth: '100%', flexGrow: 1 }}>
                   <View style={{ minWidth: minW, flexGrow: 1 }}>
                     <View style={[styles.comboTr, styles.comboThRow]}>
                       <Text style={[styles.comboTh, { width: 60 }]}>ID</Text>
-                      <Text style={[styles.comboTh, { flex: 1, minWidth: 220 }]}>Combo</Text>
+                      <Text style={[styles.comboTh, { flex: 1, minWidth: 220 }]}>Plan › Sub plan</Text>
                       <Text style={[styles.comboTh, { width: 200 }]}>Internet plan</Text>
-                      <Text style={[styles.comboTh, { width: 200 }]}>IPTV DPO</Text>
-                      <Text style={[styles.comboTh, { width: 100, textAlign: 'right' }]}>Separate</Text>
+                      <Text style={[styles.comboTh, { width: 200 }]}>IPTV DPO / OTT</Text>
                       {!readOnly && chain.length ? <Text style={[styles.comboTh, { width: 120, textAlign: 'right', paddingLeft: 10 }]} numberOfLines={2}>Super admin price</Text> : null}
                       {!readOnly ? chain.map((a) => (
                         <View key={a.partner_id} style={{ width: 130, alignItems: 'flex-end', paddingLeft: 12 }}>
@@ -3689,12 +4039,73 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                       <Text style={[styles.comboTh, { width: 100, textAlign: 'center' }]}>Status</Text>
                       {!readOnly ? <Text style={[styles.comboTh, { width: 160, textAlign: 'right' }]}>Actions</Text> : null}
                     </View>
-                    {filteredComboPlans.map((item) => {
+                    {(() => {
+                      // Plan header rows, each followed by its Sub plans (shortest first)
+                      const byPlan = new Map();
+                      filteredComboPlans.forEach((c) => {
+                        const k = c.plan_group_id ? `g${c.plan_group_id}` : comboPlanKey(c);
+                        if (!byPlan.has(k)) byPlan.set(k, []);
+                        byPlan.get(k).push(c);
+                      });
+                      const q = searchComboPlan.toLowerCase().trim();
+                      const metas = comboPlanGroups.filter((g) => !q || g.plan_name.toLowerCase().includes(q) || byPlan.has(`g${g.plan_group_id}`));
+                      const keys = [...new Set([...metas.map((g) => `g${g.plan_group_id}`), ...byPlan.keys()])];
+                      const rows = [];
+                      keys.forEach((k) => {
+                        const subs = (byPlan.get(k) || []).sort((a, b) => Number(a.internet?.validity || 0) - Number(b.internet?.validity || 0) || Number(a.price) - Number(b.price));
+                        const meta = comboPlanGroups.find((g) => `g${g.plan_group_id}` === k);
+                        const head = meta || { plan_group_id: null, plan_name: subs[0] ? comboPlanName(subs[0]) : '—', combo_type: subs[0]?.combo_type || 'iptv', is_active: subs.some((c) => c.is_active === 1 || c.is_active === true || c.is_active === '1'), sub_plans: subs.length };
+                        rows.push({ __plan: head, __key: `h_${k}`, __count: subs.length });
+                        subs.forEach((c) => rows.push(c));
+                      });
+                      return rows;
+                    })().map((item) => {
+                      if (item.__plan) {
+                        const g = item.__plan;
+                        const typeLabel = g.combo_type === 'ott' ? 'Internet + OTT' : g.combo_type === 'iptv_ott' ? 'Internet + IPTV + OTT' : 'Internet + IPTV';
+                        const canPlan = !readOnly && g.plan_group_id;
+                        return (
+                          <View key={item.__key} style={styles.comboPlanHead}>
+                            <Feather name="layers" size={15} color="#db2777" />
+                            <View style={{ flexShrink: 1, minWidth: 0 }}>
+                              <Text style={styles.comboPlanName} numberOfLines={1}>{g.plan_name}</Text>
+                              <Text style={styles.comboPlanMeta}>{typeLabel} · {item.__count} sub plan{item.__count === 1 ? '' : 's'}{g.copied ? ' · from the level above' : ''}</Text>
+                            </View>
+                            <View style={{ flex: 1 }} />
+                            {canPlan && cEdit ? (
+                              <TouchableOpacity onPress={() => handleTogglePlan(g)} style={[styles.comboPlanBtn, { borderColor: g.is_active ? '#a7f3d0' : '#fecaca', backgroundColor: g.is_active ? '#ecfdf5' : '#fef2f2' }]}>
+                                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: g.is_active ? '#10b981' : '#ef4444' }} />
+                                <Text style={{ fontSize: 11.5, fontWeight: '700', color: g.is_active ? '#047857' : '#b91c1c' }}>{g.is_active ? 'Plan on' : 'Plan off'}</Text>
+                              </TouchableOpacity>
+                            ) : (
+                              <Text style={{ fontSize: 11.5, fontWeight: '700', color: g.is_active ? '#047857' : '#b91c1c' }}>{g.is_active ? 'ON' : 'OFF'}</Text>
+                            )}
+                            {canPlan && cEdit ? (
+                              <TouchableOpacity onPress={() => handleRenamePlan(g)} style={styles.comboPlanBtn}>
+                                <Feather name="edit-3" size={12} color={COLORS.textMain} />
+                                <Text style={styles.comboPlanBtnText}>Rename</Text>
+                              </TouchableOpacity>
+                            ) : null}
+                            {canPlan && cAdd ? (
+                              <TouchableOpacity onPress={() => handleOpenCreateCombo(g)} style={[styles.comboPlanBtn, { borderColor: '#f9a8d4', backgroundColor: '#fdf2f8' }]}>
+                                <Feather name="plus" size={12} color="#db2777" />
+                                <Text style={[styles.comboPlanBtnText, { color: '#db2777' }]}>Sub plan</Text>
+                              </TouchableOpacity>
+                            ) : null}
+                            {canPlan && cDel && item.__count === 0 ? (
+                              <TouchableOpacity onPress={() => handleDeletePlan(g)} style={[styles.comboPlanBtn, { borderColor: '#fecaca' }]}>
+                                <Feather name="trash-2" size={12} color="#ef4444" />
+                              </TouchableOpacity>
+                            ) : null}
+                          </View>
+                        );
+                      }
                       const comboId = item.combo_id || item.id;
                       const isActive = item.is_active === 1 || item.is_active === true || item.is_active === '1';
                       // combo_plans.php returns nested { internet: {...}, iptv: {...} }
                       const inet = item.internet || {};
-                      const tv = item.iptv || {};
+                      const isOttRow = item.combo_type === 'ott';
+                      const tv = (isOttRow ? item.ott : item.iptv) || {};
                       const inetPrice = Number(inet.price ?? item.internet_price ?? 0);
                       const iptvPrice = Number(tv.price ?? item.iptv_price ?? 0);
                       const sumPrice = Number(item.separate_total ?? inetPrice + iptvPrice);
@@ -3705,8 +4116,9 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                       return (
                         <View key={comboId} style={[styles.comboTr, !isActive && { backgroundColor: '#fafafa' }]}>
                           <Text style={[styles.comboTd, { width: 60, color: COLORS.textMuted }]}>#{comboId}</Text>
-                          <View style={{ flex: 1, minWidth: 220, paddingRight: 10 }}>
-                            <Text style={[styles.comboTd, { fontWeight: '700' }]} numberOfLines={2}>{item.combo_name}</Text>
+                          <View style={{ flex: 1, minWidth: 220, paddingRight: 10, paddingLeft: 14, borderLeftWidth: 2, borderLeftColor: '#fbcfe8' }}>
+                            <Text style={[styles.comboTd, { fontWeight: '800' }]} numberOfLines={1}>{comboDurationLabel(item)}</Text>
+                            <Text style={{ fontSize: 11.5, color: COLORS.textMuted }} numberOfLines={1}>{item.combo_name}</Text>
                             {unavailable ? (
                               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3 }}>
                                 <Feather name="alert-triangle" size={11} color="#b45309" />
@@ -3718,17 +4130,27 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                             <Feather name="wifi" size={14} color="#06b6d4" />
                             <View style={{ flex: 1, minWidth: 0 }}>
                               <Text style={styles.comboTd} numberOfLines={1}>{inet.plan_name || item.internet_plan_name || 'Internet plan'}</Text>
-                              <Text style={styles.comboSub} numberOfLines={1}>{[inet.sub_plan_name || (inet.validity ? `${inet.validity} days` : null), inetPrice > 0 ? `₹${inetPrice.toFixed(2)}` : null].filter(Boolean).join(' · ')}</Text>
+                              <Text style={styles.comboSub} numberOfLines={1}>{inet.sub_plan_name || (inet.validity ? `${inet.validity} days` : '')}</Text>
                             </View>
                           </View>
                           <View style={{ width: 200, paddingRight: 10, flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                            <Feather name="tv" size={14} color="#8b5cf6" />
+                            <Feather name={isOttRow ? 'play-circle' : 'tv'} size={14} color={isOttRow ? '#0ea5e9' : '#8b5cf6'} />
                             <View style={{ flex: 1, minWidth: 0 }}>
                               <Text style={styles.comboTd} numberOfLines={1}>{tv.plan_name || item.iptv_plan_name || 'IPTV pack'}</Text>
-                              <Text style={styles.comboSub} numberOfLines={1}>{[Number(item.months) > 1 ? `${item.months} months` : tv.validity_days ? `${tv.validity_days} days` : null, iptvPrice > 0 ? `${item.fta?.in_dpo_price ? 'DPO + FTA' : 'DPO'} ₹${iptvPrice.toFixed(2)}${item.fta && !item.fta.in_dpo_price && Number(item.fta.price) ? ` + FTA ₹${Number(item.fta.price).toFixed(2)}` : ''}${Number(item.months) > 1 ? '/month' : ''}` : null, item.fta_included === false ? '+ FTA on recharge' : 'FTA included'].filter(Boolean).join(' · ')}</Text>
+                              {!isOttRow && tv.sub_plan_id ? (
+                                <TouchableOpacity onPress={() => setComboChannels({ sub_plan_id: tv.sub_plan_id, name: tv.plan_name })}>
+                                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#7c3aed', textDecorationLine: 'underline' }}>Channels (with FTA)</Text>
+                                </TouchableOpacity>
+                              ) : null}
+                              <Text style={styles.comboSub} numberOfLines={1}>{isOttRow ? `OTT · ${tv.duration || ''}` : [Number(item.months) > 1 ? `${item.months} months` : tv.validity_days ? `${tv.validity_days} days` : null, item.fta_included === false ? '+ FTA on recharge' : 'FTA included'].filter(Boolean).join(' · ')}</Text>
+                              {item.combo_type === 'iptv_ott' && item.ott ? (
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
+                                  <Feather name="play-circle" size={11} color="#0ea5e9" />
+                                  <Text style={styles.comboSub} numberOfLines={1}>{['+ OTT ' + (item.ott.plan_name || ''), item.ott.duration].filter(Boolean).join(' · ')}</Text>
+                                </View>
+                              ) : null}
                             </View>
                           </View>
-                          <Text style={[styles.comboTd, { width: 100, textAlign: 'right', color: COLORS.textMuted, textDecorationLine: discount > 0 ? 'line-through' : 'none' }]}>₹{sumPrice.toFixed(2)}</Text>
                           {!readOnly && chain.length ? <Text style={[styles.comboTd, { width: 120, textAlign: 'right' }]}>{money(item.sa_price ?? comboPrice)}</Text> : null}
                           {!readOnly ? chain.map((a) => (
                             <Text key={a.partner_id} style={[styles.comboTd, { width: 130, textAlign: 'right', color: '#047857' }]}>{money(m[a.partner_id])}</Text>
@@ -3736,10 +4158,9 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                           {showMine ? <Text style={[styles.comboTd, { width: 110, textAlign: 'right', color: '#047857', fontWeight: '700' }]}>{money(m[user?.partner_id] ?? m[String(user?.partner_id)])}</Text> : null}
                           <View style={{ width: 130, alignItems: 'flex-end' }}>
                             <Text style={[styles.comboTd, { fontWeight: '800', color: '#db2777' }]}>₹{comboPrice.toFixed(2)}</Text>
-                            {discount > 0 ? <Text style={{ fontSize: 10, fontWeight: '700', color: '#10b981' }}>SAVE ₹{discount.toFixed(0)}</Text> : null}
                           </View>
                           <View style={{ width: 100, alignItems: 'center' }}>
-                            <TouchableOpacity onPress={() => !readOnly && handleToggleComboStatus(item)} disabled={readOnly} title={readOnly ? undefined : isActive ? 'Switch off' : 'Switch on'}>
+                            <TouchableOpacity onPress={() => !readOnly && cEdit && handleToggleComboStatus(item)} disabled={readOnly || !cEdit} title={readOnly || !cEdit ? undefined : isActive ? 'Switch off' : 'Switch on'}>
                               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: isActive ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12 }}>
                                 <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: isActive ? '#10b981' : '#ef4444' }} />
                                 <Text style={{ fontSize: 11, fontWeight: '700', color: isActive ? '#10b981' : '#ef4444' }}>{isActive ? 'ACTIVE' : 'INACTIVE'}</Text>
@@ -3748,6 +4169,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                           </View>
                           {!readOnly ? (
                           <View style={{ width: 160, flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }}>
+                            {cEdit ? (
                             <TouchableOpacity
                               style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6, borderWidth: 1, borderColor: '#cbd5e1', backgroundColor: '#ffffff' }}
                               onPress={() => handleOpenEditCombo(item)}
@@ -3755,6 +4177,8 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                               <Feather name="edit-2" size={13} color={COLORS.textMain} />
                               <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.textMain }}>Edit</Text>
                             </TouchableOpacity>
+                            ) : null}
+                            {cDel ? (
                             <TouchableOpacity
                               style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6, backgroundColor: 'rgba(239, 68, 68, 0.1)' }}
                               onPress={() => handleDeleteCombo(comboId)}
@@ -3769,6 +4193,8 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                                 </>
                               )}
                             </TouchableOpacity>
+                            ) : null}
+                            {!cEdit && !cDel ? <Text style={{ fontSize: 11.5, color: '#94a3b8' }}>View only</Text> : null}
                           </View>
                           ) : null}
                         </View>
@@ -3783,6 +4209,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
           </View>
         </ScrollView>
         {renderComboModal()}
+        {comboChannels ? <IptvChannelsModal pack={comboChannels} onClose={() => setComboChannels(null)} /> : null}
       </View>
     );
   }
@@ -3818,6 +4245,11 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     ];
     const backLabel = partnerTrail.length ? `Back to ${partnerTrail[partnerTrail.length - 1].partner_name}` : 'Back to Partners';
     const levelChain = Array.isArray(p.admin_chain) ? p.admin_chain : [];
+    // packages are synced / assigned only on the partner directly under the super admin; the
+    // partners below it get them (with the margins) from there
+    const packagesFrom = levelChain.length ? levelChain[0] : null;
+    // a Super Distributor (admin directly under the super admin): its packages are on the Packages page
+    const topAdmin = !packagesFrom && String(p.account_role || '').toLowerCase() === 'admin';
     const ActionBtn = ({ icon, label, color, onPress, busy, disabled }) => (
       <TouchableOpacity
         style={[styles.pdAction, { borderColor: `${color}55`, backgroundColor: `${color}12` }, (busy || disabled) && { opacity: 0.6 }]}
@@ -3962,7 +4394,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                 {!readOnly && pAdd && !isOperatorPartner && Number(p.admin_level || 0) < 3 ? (
                   <ActionBtn icon="user-plus" label={`Add ${Number(p.admin_level) === 1 ? 'Distributor' : 'Sub Distributor'} under`} color="#7c3aed" onPress={() => handleOpenCreate('admin', pid)} />
                 ) : null}
-                {!readOnly && pAdd && !isOperatorPartner ? <ActionBtn icon="user-plus" label="Add Operator under" color="#059669" onPress={() => handleOpenCreate('operator', pid)} /> : null}
+                {canCreateOperator && !isOperatorPartner ? <ActionBtn icon="user-plus" label="Add Operator under" color="#059669" onPress={() => handleOpenCreate('operator', pid)} /> : null}
                 {!readOnly && pChangeRole && !isOperatorPartner ? <ActionBtn icon="award" label="Change Role" color="#7c3aed" onPress={() => setMoveReq({ partner: p, mode: 'role' })} /> : null}
                 {!readOnly && pMove ? (
                   <ActionBtn icon="git-branch" label={isOperatorPartner ? 'Change Distributor' : 'Move Under'} color="#0f766e" onPress={() => setMoveReq({ partner: p, mode: 'move' })} />
@@ -3994,19 +4426,19 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                   <SyncBtn label="Sync Internet" color="#059669" onPress={() => handleSyncInternetUsers(p)} busy={syncingInetId === pid} />
                   {loadingPartner ? <ActivityIndicator size="small" color={COLORS.primary} /> : null}
                 </View>
-                <StatStrip cards={inetCards} />
+                {pCounts ? <StatStrip cards={inetCards} /> : null}
                 <View style={[styles.pdSectionHead, { marginTop: 14 }]}>
                   <Feather name="tv" size={16} color="#8b5cf6" />
                   <Text style={styles.pdSectionTitle}>IPTV Subscribers</Text>
                   <SyncBtn label="Sync IPTV" color="#7c3aed" onPress={() => handleSyncIptvUsers(p)} busy={syncingIptvId === pid} />
                 </View>
-                <StatStrip cards={iptvCards} />
+                {pCounts ? <StatStrip cards={iptvCards} /> : null}
                 <View style={[styles.pdSectionHead, { marginTop: 14 }]}>
                   <Feather name="play-circle" size={16} color="#0ea5e9" />
                   <Text style={styles.pdSectionTitle}>OTT Subscribers</Text>
                   <SyncBtn label="Sync OTT" color="#0284c7" onPress={() => handleSyncOttUsers(p)} busy={syncingOttId === pid} />
                 </View>
-                <StatStrip cards={ottCards} />
+                {pCounts ? <StatStrip cards={ottCards} /> : null}
               </View>
 
               {/* PLANS & SETUP */}
@@ -4017,18 +4449,49 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                   <Text style={styles.pdSectionTitle}>Plans & Setup</Text>
                 </View>
                 {readOnly ? (
-                  /* admins: view-only tables of what this operator has been given */
-                  <OperatorPlansView partner={p} viewerId={user?.partner_id} />
+                  /* admins: the same tiles as the super admin; each opens, below, a view-only table
+                     of what this operator has been given */
+                  <View>
+                    <View style={styles.pdTileGrid}>
+                      {[
+                        { id: 'internet', icon: 'wifi', label: 'Internet Plans', hint: 'Given on Packages', color: '#0284c7' },
+                        { id: 'iptv', icon: 'tv', label: 'IPTV Plans', hint: 'Given on Packages', color: '#7c3aed' },
+                        { id: 'combo', icon: 'layers', label: 'Combo Plans', hint: 'Given on Packages', color: '#db2777' },
+                        { id: 'ott', icon: 'play-circle', label: 'OTT Plans', hint: 'Given on Packages', color: '#0ea5e9' },
+                        { id: 'branches', icon: 'git-branch', label: 'IPTV Branches', hint: 'Pioneer branch mapping', color: '#0891b2' },
+                        { id: 'kyc', icon: 'shield', label: 'KYC Providers', hint: 'DigiLocker / ScoreMe / QuickeKYC / manual', color: '#9333ea' },
+                      ].map((t) => {
+                        const on = plansPanel === t.id;
+                        return (
+                          <TouchableOpacity key={t.id} style={[styles.pdTile, on && { borderColor: t.color, backgroundColor: `${t.color}0d` }]} onPress={() => setPlansPanel(on ? null : t.id)}>
+                            <View style={[styles.pdTileIcon, { backgroundColor: `${t.color}18` }]}><Feather name={t.icon} size={16} color={t.color} /></View>
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text style={styles.pdTileLabel}>{t.label}</Text>
+                              <Text style={styles.pdTileHint} numberOfLines={1}>{t.hint}</Text>
+                            </View>
+                            <Feather name={on ? 'chevron-down' : 'chevron-right'} size={16} color={on ? t.color : '#94a3b8'} />
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                    {plansPanel ? (
+                      <View style={{ marginTop: 12 }}>
+                        <OperatorPlansView partner={p} viewerId={user?.partner_id} initialTab={plansPanel} hideTabs />
+                      </View>
+                    ) : null}
+                  </View>
                 ) : (
                 <View style={styles.pdTileGrid}>
                   {[
-                    // staff: each tile has its own permission
-                    { show: pPlanMap, icon: 'wifi', label: 'Internet Plans', hint: 'Map plans & prices', color: '#0284c7', onPress: () => handleOpenInternetPlans(p) },
+                    // staff: each tile has its own permission. Below a Super Distributor the four plan
+                    // tiles open the Packages page with this operator selected (packages are given there)
+                    { show: packagesFrom ? can(user, 'packages.internet', 'view') : pPlanMap, icon: 'wifi', label: 'Internet Plans', hint: packagesFrom ? 'Given on Packages' : 'Map plans & prices', color: '#0284c7', onPress: () => (packagesFrom ? openPackagesFor(p, 'internet') : handleOpenInternetPlans(p)) },
                     { show: pBranches, icon: 'git-branch', label: 'RADIUS Branches', hint: radiusBranchCount(p) ? `${radiusBranchCount(p)} branch(es) · choose which ones` : 'Not set', color: '#0369a1', onPress: () => setRadiusBranchPartner(p) },
-                    { show: pPlanMap, icon: 'tv', label: 'IPTV Plans', hint: 'Map packs & prices', color: '#7c3aed', onPress: () => handleOpenIptvPlans(p) },
-                    { show: can(user, 'combo.plans', 'view'), icon: 'layers', label: 'Combo Plans', hint: 'Internet + IPTV bundles', color: '#db2777', onPress: () => handleOpenComboPlans(p) },
-                    { show: pPlanMap, icon: 'play-circle', label: 'OTT Plans', hint: p.ott_franchise_id ? `Franchise ${p.ott_franchise_id}` : 'Set the OTT franchise id', color: '#0ea5e9', onPress: () => setOttPlansPartner(p) },
-                    { show: pPlanMap, icon: 'tag', label: 'Customer Prices', hint: 'Operator\'s price for its customers', color: '#059669', onPress: () => setCustomerPricesPartner(p) },
+                    // IPTV: the Packages page (IPTV) for a Super Distributor too — its DPO prices are set
+                    // there with "Prices & packages"
+                    { show: packagesFrom || topAdmin ? can(user, 'packages.iptv', 'view') : pPlanMap, icon: 'tv', label: 'IPTV Plans', hint: packagesFrom || topAdmin ? 'Packages › IPTV' : 'Map packs & prices', color: '#7c3aed', onPress: () => (packagesFrom || topAdmin ? openPackagesFor(p, 'iptv') : handleOpenIptvPlans(p)) },
+                    { show: packagesFrom ? can(user, 'packages.combo', 'view') : can(user, 'combo.plans', 'view'), icon: 'layers', label: 'Combo Plans', hint: packagesFrom ? 'Given on Packages' : 'Internet + IPTV / OTT bundles', color: '#db2777', onPress: () => (packagesFrom ? openPackagesFor(p, 'combo') : handleOpenComboPlans(p)) },
+                    { show: packagesFrom ? can(user, 'packages.ott', 'view') : pPlanMap, icon: 'play-circle', label: 'OTT Plans', hint: packagesFrom ? 'Given on Packages' : p.ott_franchise_id ? `Franchise ${p.ott_franchise_id}` : 'Set the OTT franchise id', color: '#0ea5e9', onPress: () => (packagesFrom ? openPackagesFor(p, 'ott') : setOttPlansPartner(p)) },
                     { show: pBranches, icon: 'git-branch', label: 'IPTV Branches', hint: 'Pioneer branch mapping', color: '#0891b2', onPress: () => handleOpenAssignBranches(p) },
                     { show: pKyc, icon: 'shield', label: 'KYC Providers', hint: 'DigiLocker / ScoreMe / QuickeKYC / manual', color: '#9333ea', onPress: () => handleOpenKycProviders(p) },
                     { show: pGateways, icon: 'credit-card', label: 'Payment Gateways', hint: pgGatewaysHint(p), color: '#0284c7', onPress: () => setPgGatewaysPartner(p) },
@@ -4054,7 +4517,44 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
             </>
           ) : (
             <>
+              {/* PACKAGES: synced and assigned here, passed down to everyone below with the margins */}
+              {!packagesFrom && (pPlanMap || can(user, 'combo.plans', 'view')) ? (
+                <View style={styles.pdSection}>
+                  <View style={styles.pdSectionHead}>
+                    <Feather name="package" size={16} color="#0f172a" />
+                    <Text style={styles.pdSectionTitle}>Packages</Text>
+                  </View>
+                  <Text style={{ fontSize: 12, color: COLORS.textMuted, marginBottom: 10 }}>
+                    Synced and assigned here only. Every partner below {p.partner_name} gets them with the margins of the levels above it.
+                  </Text>
+                  {readOnly ? (
+                    <OperatorPlansView partner={p} viewerId={user?.partner_id} />
+                  ) : (
+                    <View style={styles.pdTileGrid}>
+                      {[
+                        { show: packagesFrom ? can(user, 'packages.internet', 'view') : pPlanMap, icon: 'wifi', label: 'Internet Plans', hint: 'Sync from RADIUS · assign · super admin price', color: '#0284c7', onPress: () => handleOpenInternetPlans(p) },
+                        // the Packages page (IPTV) with this partner selected; its DPO prices: "Prices & packages" there
+                        { show: packagesFrom ? can(user, 'packages.iptv', 'view') : pPlanMap, icon: 'tv', label: 'IPTV Plans', hint: 'Packages › IPTV · prices & margins', color: '#7c3aed', onPress: () => openPackagesFor(p, 'iptv') },
+                        { show: packagesFrom ? can(user, 'packages.ott', 'view') : pPlanMap, icon: 'play-circle', label: 'OTT Plans', hint: 'Assign packages · super admin price', color: '#0ea5e9', onPress: () => setOttPlansPartner(p) },
+                        { show: can(user, 'combo.plans', 'view'), icon: 'layers', label: 'Combo Plans', hint: 'Internet + IPTV / OTT bundles for the tree', color: '#db2777', onPress: () => handleOpenComboPlans(p) },
+                        { show: tabAllowed(user, 'plan_margins'), icon: 'package', label: 'Packages', hint: 'Give packages and margins to the partners below', color: '#0f766e', onPress: () => { if (typeof window !== 'undefined') window.location.hash = `#${packagesHome(user)}`; } },
+                      ].filter((t) => t.show).map((t) => (
+                        <TouchableOpacity key={t.label} style={styles.pdTile} onPress={t.onPress}>
+                          <View style={[styles.pdTileIcon, { backgroundColor: `${t.color}18` }]}><Feather name={t.icon} size={16} color={t.color} /></View>
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={styles.pdTileLabel}>{t.label}</Text>
+                            <Text style={styles.pdTileHint} numberOfLines={1}>{t.hint}</Text>
+                          </View>
+                          <Feather name="chevron-right" size={16} color="#94a3b8" />
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
+                </View>
+              ) : null}
+
               {/* ADMIN DASHBOARD: every operator below this admin */}
+              {pCounts ? (
               <View style={styles.pdSection}>
                 <View style={styles.pdSectionHead}>
                   <Feather name="bar-chart-2" size={16} color={COLORS.primary} />
@@ -4068,6 +4568,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                 <Text style={{ fontSize: 12, color: COLORS.textMuted, marginVertical: 6 }}>OTT</Text>
                 <StatStrip cards={ottCards} />
               </View>
+              ) : null}
 
               {/* PARTNERS UNDER THIS ADMIN — same table as the main Partners page */}
               <View style={[styles.pdSection, { padding: 0, overflow: 'hidden' }]}>
@@ -4097,9 +4598,10 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
         {renderResetPasswordModal()}
         {renderConfirmStatusModal()}
         {renderKycProvidersModal()}
-        <PgGatewaysModal visible={!!pgGatewaysPartner} partner={pgGatewaysPartner} onClose={() => setPgGatewaysPartner(null)} />
+        <PgGatewaysModal visible={!!pgGatewaysPartner} partner={pgGatewaysPartner} readOnly={!pGatewaysEdit} onClose={closePgGateways} stepLabel={setupStepLabel('pg')} />
         {renderAssignBranchesModal()}
         {renderComboModal()}
+        {comboChannels ? <IptvChannelsModal pack={comboChannels} onClose={() => setComboChannels(null)} /> : null}
       </View>
     );
   }
@@ -4134,7 +4636,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
             <Feather name="search" size={16} color={COLORS.textDim} />
             <TextInput
               style={[styles.searchInput, isMobile && { fontSize: 13 }]}
-              placeholder={isMobile ? "Search partners, email, mobile, ID..." : "Search by partner name, company, email, mobile, or ID..."}
+              placeholder={isMobile ? "Search partners, username, mobile, ID..." : "Search by partner name, company, username, email, mobile, or ID..."}
               value={search}
               onChangeText={setSearch}
               placeholderTextColor={COLORS.textDim}
@@ -4155,7 +4657,17 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                 <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f766e' }} numberOfLines={1}>Bulk Operations</Text>
               </TouchableOpacity>
             ) : null}
-            {!readOnly && pAdd ? (
+            {canCreateOperator ? (
+              <TouchableOpacity
+                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 8, backgroundColor: readOnly ? (COLORS.primary || '#10b981') : '#0f766e', ...(isMobile ? { flex: 1 } : null) }}
+                onPress={() => handleOpenCreate('operator')}
+                accessibilityLabel="Add an operator"
+              >
+                <Feather name="user-plus" size={14} color="#ffffff" />
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#ffffff' }} numberOfLines={1}>Add Operator</Text>
+              </TouchableOpacity>
+            ) : null}
+            {!readOnly && pAdd && isSuperAdminUser ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, width: isMobile ? '100%' : 'auto' }}>
               {/* ADD PARTNER BUTTON (super admin only — admins are view-only) */}
               <TouchableOpacity
@@ -4171,7 +4683,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                   },
                   isMobile && { flex: 1, justifyContent: 'center' }
                 ]}
-                onPress={() => handleOpenCreate('operator')}
+                onPress={() => handleOpenCreate('admin')}
               >
                 <Feather name="user-plus" size={14} color="#ffffff" />
                 <Text style={{ fontSize: 12, fontWeight: '700', color: '#ffffff' }}>Add Partner</Text>
@@ -4182,6 +4694,10 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
 
           </View>
         </View>
+
+        {(isSuperAdminUser || isAdminUser) ? (
+          <PendingReviewPanel refreshSignal={`${refreshSignal}-${reviewSignal}`} onChanged={() => fetchPartners()} />
+        ) : null}
 
         {/* Level + Parent dropdowns (all screen sizes). Level: every partner of that level below
             this login (any depth); Parent: only those directly under the chosen partner. */}
@@ -4217,11 +4733,21 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
 
         {/* PARTNERS TABLE — All: this login's own level; a level filter: every partner of that level. Admins open with + */}
         <View style={styles.card}>
+          {searchAll ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+              <Feather name="layers" size={14} color="#0f766e" />
+              <Text style={{ fontSize: 12.5, color: '#475569', flex: 1 }}>
+                {loadingAll || !allPartnersList
+                  ? 'Searching every level…'
+                  : `${filteredPartners.length} match${filteredPartners.length === 1 ? '' : 'es'} in every level (Super Distributors, Distributors, Sub Distributors and operators)`}
+              </Text>
+            </View>
+          ) : null}
           <PartnersTable
             list={filteredPartners}
-            loading={loading}
+            loading={loading || (searchAll && !allPartnersList)}
             isMobile={isMobile}
-            showParent={!!selectedRole}
+            showParent={!!selectedRole || searchAll}
             // + on every admin row (All and the level filters) opens the partners under it
             fetchChildren={(id) => OneBssApi.getPartnersCreatedBy(id)}
             onOpen={(item, above = []) => handleOpenFromTree(item, above)}
@@ -4236,9 +4762,10 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
         {renderResetPasswordModal()}
         {renderConfirmStatusModal()}
         {renderKycProvidersModal()}
-        <PgGatewaysModal visible={!!pgGatewaysPartner} partner={pgGatewaysPartner} onClose={() => setPgGatewaysPartner(null)} />
+        <PgGatewaysModal visible={!!pgGatewaysPartner} partner={pgGatewaysPartner} readOnly={!pGatewaysEdit} onClose={closePgGateways} stepLabel={setupStepLabel('pg')} />
         {renderAssignBranchesModal()}
         {renderComboModal()}
+        {comboChannels ? <IptvChannelsModal pack={comboChannels} onClose={() => setComboChannels(null)} /> : null}
       </ScrollView>
     </View>
   );
@@ -4263,6 +4790,8 @@ const styles = StyleSheet.create({
   pdStat: { flexGrow: 1, flexBasis: 100, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0' },
   pdStatNum: { fontSize: 20, fontWeight: '700' },
   pdStatLbl: { fontSize: 11, color: '#64748b', fontWeight: '600', marginTop: 2 },
+  pkgNote: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', backgroundColor: '#f0fdfa', borderWidth: 1, borderColor: '#ccfbf1', borderRadius: 10, padding: 10, marginBottom: 12 },
+  pkgNoteText: { flex: 1, fontSize: 12.5, color: '#134e4a', lineHeight: 18 },
   pdTileGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   pdTile: { flexGrow: 1, flexBasis: 240, flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#ffffff' },
   pdTileIcon: { width: 34, height: 34, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
@@ -4909,6 +5438,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.textMain,
   },
+  comboPlanHead: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 14, backgroundColor: '#fdf2f8', borderTopWidth: 1, borderBottomWidth: 1, borderColor: '#fbcfe8', flexWrap: 'wrap' },
+  comboPlanName: { fontSize: 14.5, fontWeight: '800', color: '#0f172a' },
+  comboPlanMeta: { fontSize: 11.5, color: '#9d174d', marginTop: 1 },
+  comboPlanBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, height: 28, borderRadius: 7, borderWidth: 1, borderColor: '#cbd5e1', backgroundColor: '#fff' },
+  comboPlanBtnText: { fontSize: 12, fontWeight: '700', color: '#0f172a' },
   comboTableCard: { backgroundColor: '#ffffff', borderRadius: 12, borderWidth: 1, borderColor: '#e2e8f0', overflow: 'hidden' },
   comboTr: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
   comboThRow: { backgroundColor: '#f8fafc', paddingVertical: 10 },

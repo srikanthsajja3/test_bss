@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Modal, Image, ActivityIndicator, useWindowDimensions, TextInput } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Modal, Image, ActivityIndicator, useWindowDimensions, TextInput, Platform } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from './toast/toast';
 import { COLORS } from '../constants/theme';
 import { parseApiDate, defaultRechargeType, normaliseIptvAccount, iptvShownExpiry } from './CustomerAccountsOverview';
 import { fixDocUrl, iptvLabel } from './internet/shared';
@@ -89,13 +89,13 @@ const InfoRow = ({ label, value, children, copy }) => (
  *  accountIndex  index of that account
  *  operatorName  shown when the STB belongs to the logged-in operator
  *  onBack()
- *  onOpenRecharge()  opens the IPTV Recharge / Advance Renewal package modal
+ *  onOpenRecharge()  opens the IPTV Recharge / Renewal package modal
  *  onSync()      re-sync this customer's STBs from the provider
  *  onComboRecharge()  shown instead of Recharge while the STB is on a running combo
  *  onDeviceNameSaved()  reload after the device name was changed
  *  readOnly      admins: no recharge / rename
  */
-export const IptvAccountDetails = ({ customer, account, accountIndex, operatorName, onBack, onOpenRecharge, onSync, onComboRecharge, onDeviceNameSaved, readOnly = false }) => {
+export const IptvAccountDetails = ({ customer, account, accountIndex, operatorName, onBack, onOpenRecharge, onCancelRecharge, onSync, onComboRecharge, onDeviceNameSaved, readOnly = false, canRename = true, backLabel = 'Back to Accounts', topSlot = null, bottomSlot = null }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
   const [infoOpen, setInfoOpen] = useState(false);
@@ -174,14 +174,22 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
     >
       <TouchableOpacity style={styles.backBtn} onPress={onBack}>
         <Feather name="arrow-left" size={16} color={COLORS.textMain} />
-        <Text style={styles.backBtnText}>Back to Accounts</Text>
+        <Text style={styles.backBtnText}>{backLabel}</Text>
       </TouchableOpacity>
+
+      {topSlot}
 
       <View style={{ flexDirection: isMobile ? 'column' : 'row', gap: 20, alignItems: isMobile ? 'stretch' : 'flex-start' }}>
         {/* LEFT — photo + customer summary + recharge */}
         <View style={[styles.card, styles.profileCard, isMobile ? null : { width: 280 }]}>
           {photo && !photoFailed ? (
-            <Image source={{ uri: photo }} style={styles.photo} resizeMode="cover" onError={() => setPhotoFailed(true)} />
+            Platform.OS === 'web' ? (
+              // the face is near the top: keep the top of the photo, crop the bottom
+              <img src={photo} alt="" onError={() => setPhotoFailed(true)}
+                style={{ width: 110, height: 130, borderRadius: 12, border: '1px solid #e2e8f0', objectFit: 'cover', objectPosition: 'center top', boxSizing: 'border-box', display: 'block' }} />
+            ) : (
+              <Image source={{ uri: photo }} style={[styles.photo, { height: 130 }]} resizeMode="cover" onError={() => setPhotoFailed(true)} />
+            )
           ) : (
             <View style={[styles.photo, styles.photoEmpty]}>
               <Feather name="user" size={40} color="#cbd5e1" />
@@ -210,7 +218,7 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
             <View style={styles.deviceRow}>
               <Feather name="tv" size={15} color={IPTV} />
               <Text style={styles.deviceTitle} numberOfLines={1}>{iptvLabel({ ...account, device_name: deviceName })}</Text>
-              {readOnly ? null : (
+              {readOnly || !canRename ? null : (
                 <TouchableOpacity style={styles.renameBtn} onPress={() => { setNameText(deviceName || ''); setEditingName(true); }} accessibilityLabel="Device name" title={deviceName ? 'Rename this device' : 'Name this device'}>
                   <Feather name="edit-2" size={12} color={IPTV} />
                 </TouchableOpacity>
@@ -245,7 +253,7 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
             // on a running combo: only Combo Recharge (same combo) until internet and IPTV have both expired
             <View style={styles.comboNote}>
               <Feather name="layers" size={13} color="#be185d" />
-              <Text style={styles.comboNoteText}>On combo "{account.combo_lock.combo_name}" till {formatApiDate(account.combo_lock.until, false)}. Use Combo recharge.</Text>
+              <Text style={styles.comboNoteText}>On combo "{account.combo_lock.combo_name}" till {formatApiDate(account.combo_lock.until, false)}. Renew it from the internet account.</Text>
             </View>
           ) : account?.open_recharge ? (
             // last recharge was paid but not completed by Pioneer -> Recheck instead of Recharge
@@ -253,11 +261,26 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
               <Feather name="rotate-ccw" size={15} color="#ffffff" />
               <Text style={styles.rechargeBtnText}>Recheck Recharge · ₹{Number(account.open_recharge.amount || 0).toFixed(2)}</Text>
             </TouchableOpacity>
-          ) : (
-            <TouchableOpacity style={styles.rechargeBtn} onPress={onOpenRecharge}>
-              <Feather name={rechargeType === 'advance' ? 'fast-forward' : 'refresh-cw'} size={15} color="#ffffff" />
-              <Text style={styles.rechargeBtnText}>{rechargeType === 'advance' ? 'Advance Renewal' : 'Recharge'}</Text>
+          ) : null}
+          {readOnly || !account?.open_recharge ? null : onCancelRecharge ? (
+            // Pioneer refused it (e.g. the pack is not valid): cancel and refund
+            <TouchableOpacity style={[styles.rechargeBtn, { backgroundColor: '#fff1f2', borderWidth: 1, borderColor: '#fecdd3', marginTop: 8 }]} onPress={onCancelRecharge}>
+              <Feather name="x-circle" size={15} color="#e11d48" />
+              <Text style={[styles.rechargeBtnText, { color: '#e11d48' }]}>Cancel & refund</Text>
             </TouchableOpacity>
+          ) : null}
+          {readOnly || account?.open_recharge || account?.combo_lock ? null : (
+            // Recharge / Renewal is on the internet account now (Internet + IPTV, or IPTV)
+            <View style={[styles.comboNote, { backgroundColor: '#f5f3ff', borderColor: '#ddd6fe' }]}>
+              <Feather name="wifi" size={13} color="#6d28d9" />
+              <Text style={[styles.comboNoteText, { color: '#5b21b6' }]}>
+                {(() => {
+                  const net = (customer?.internet_accounts || []).find((a) => String(a.internet_id) === String(account?.internet_id));
+                  return net ? `Recharge from the internet account ${net.username}.` : 'Recharge from the customer\'s internet account.';
+                })()}
+                {!account?.stb_box ? ' No STB linked yet — it takes the package on its first login.' : ''}
+              </Text>
+            </View>
           )}
 
           {/* <View style={styles.linkRow}>
@@ -289,6 +312,8 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
       </View>
 
       {/* STB & PRODUCTS INFO */}
+      {bottomSlot}
+
       <Modal visible={infoOpen} transparent animationType="fade" onRequestClose={() => setInfoOpen(false)}>
         <View style={styles.overlay}>
           <View style={styles.infoModal}>

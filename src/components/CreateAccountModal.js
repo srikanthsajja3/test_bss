@@ -3,31 +3,37 @@ import { View, Text, StyleSheet, TextInput, TouchableOpacity, ScrollView, useWin
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { OneBssApi } from '../services/oneBssApi';
-import { toast } from 'react-toastify';
+import { toast } from './toast/toast';
 import { Dropdown, SearchSelect } from './internet/shared';
 
 // Hierarchy: Super Admin > Super Distributor > Distributor > Sub Distributor > Operator.
 // The three middle levels are "admin" accounts (admin_level 1-3). A partner can be created under the
 // super admin or any partner of a HIGHER level (levels may be skipped, e.g. a Distributor directly
 // under the super admin). parentLevel = the usual parent's level (used as the default).
+// Operator defaults (the usual values - can be changed in the form)
+const DEFAULT_RADIUS_BASE_URL = 'https://admin.polfibernet.in';
+const DEFAULT_OTT_FRANCHISE_ID = 'Stremfidigital';
+
 const LEVEL_TYPES = [
   { id: 'sd', label: 'Super Distributor', role: 'admin', parentLevel: 0, icon: 'award' },
   { id: 'd', label: 'Distributor', role: 'admin', parentLevel: 1, icon: 'shield' },
   { id: 'subd', label: 'Sub Distributor', role: 'admin', parentLevel: 2, icon: 'git-branch' },
-  { id: 'operator', label: 'Operator', role: 'operator', parentLevel: null, icon: 'briefcase' },
+  // Operator: the classic form - an existing RADIUS partner + branch (URL / token), IPTV, OTT.
+  // (Creating the partner in RADIUS too is the separate "Add Operator" page.)
+  { id: 'op', label: 'Operator', role: 'operator', parentLevel: 3, icon: 'user' },
 ];
 
 export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator', onAccountCreated, canCreateAdmin = false, parentId = null }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
 
-  const [role, setRole] = useState(canCreateAdmin ? initialRole : 'operator');
+  const [role, setRole] = useState('admin');
   const isOperatorRole = role !== 'admin';
   // Where the new partner goes: its level and its parent ('' = directly under the super admin)
-  const [levelType, setLevelType] = useState(initialRole === 'admin' ? 'sd' : 'operator');
+  const [levelType, setLevelType] = useState('sd');
   const [parentSel, setParentSel] = useState(parentId ? String(parentId) : '');
   const [adminList, setAdminList] = useState([]);
-  const levelDef = LEVEL_TYPES.find((t) => t.id === levelType) || LEVEL_TYPES[3];
+  const levelDef = LEVEL_TYPES.find((t) => t.id === levelType) || LEVEL_TYPES[0];
   const newLevel = levelDef.role === 'admin' ? levelDef.parentLevel + 1 : 4; // 1..3, operator = 4
   const parentOptions = [
     { value: '', label: 'Super Admin (directly)' },
@@ -57,6 +63,8 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
   // 2. Authentication Login Block
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [defaultPw, setDefaultPw] = useState({ state: 'idle', value: '' });
+  const [showPw, setShowPw] = useState(false);
 
   // 3. RADIUS Internet Mapping Block (Dynamic from API)
   const [internetBaseUrl, setInternetBaseUrl] = useState('');
@@ -99,26 +107,31 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
   // Reset all fields whenever the modal opens
   useEffect(() => {
     if (visible) {
-      setRole(canCreateAdmin ? initialRole || 'operator' : 'operator');
-      setLevelType(initialRole === 'admin' ? 'sd' : 'operator');
+      // "Add Operator" opens this form on the Operator level
+      const asOperator = initialRole === 'operator';
+      setRole(asOperator ? 'operator' : 'admin');
+      setLevelType(asOperator ? 'op' : 'sd');
+      // the default partner password, shown read-only
+      setDefaultPw({ state: 'loading', value: '' });
+      OneBssApi.operatorCreateContext().then((res) => {
+        setDefaultPw(res.ok && res.data?.default_password ? { state: 'ok', value: res.data.default_password } : { state: 'error', value: '' });
+        if (res.ok && res.data?.radius_base_url) setInternetBaseUrl((cur) => (!cur || cur === DEFAULT_RADIUS_BASE_URL ? res.data.radius_base_url : cur));
+      });
       setParentSel(parentId ? String(parentId) : '');
       if (canCreateAdmin) {
         OneBssApi.getPartners('admin').then((res) => {
           const list = res.ok && Array.isArray(res.data) ? res.data : [];
           setAdminList(list);
           // "Add ... under this admin": the level follows the parent's level
-          if (parentId) {
+          if (parentId && initialRole !== 'operator') {
             const parent = list.find((a) => String(a.partner_id) === String(parentId));
-            if (parent && initialRole === 'admin') {
+            if (parent) {
               const lvl = Number(parent.admin_level || 0);
               const t = LEVEL_TYPES.find((x) => x.parentLevel === lvl && x.role === 'admin');
               if (t) {
                 setLevelType(t.id);
                 setRole('admin');
               }
-            } else if (initialRole !== 'admin') {
-              setLevelType('operator');
-              setRole('operator');
             }
           }
         });
@@ -131,7 +144,9 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
       setRegion('');
       setUsername('');
       setPassword('');
-      setInternetBaseUrl('');
+      setInternetBaseUrl(DEFAULT_RADIUS_BASE_URL);
+      setOttFranchiseId(DEFAULT_OTT_FRANCHISE_ID);
+      setShowPw(false);
       setInternetToken('');
       setTokenCheck({ status: 'idle', message: '' });
       setWalletMode('single');
@@ -405,7 +420,8 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
       toast.error('Please enter Login Username');
       return;
     }
-    if (password.trim().length < 8) {
+    // empty = the default partner password (set by the server); usernames get "pol_" there too
+    if (password.trim() && password.trim().length < 8) {
       toast.error('Password must be at least 8 characters');
       return;
     }
@@ -485,7 +501,7 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
 
         toast.success(resData.message || `Operator "${partnerName.trim()}" registered successfully!`);
         if (onAccountCreated) {
-          onAccountCreated(createdPartner, resData.message || `Operator "${partnerName.trim()}" registered successfully!`);
+          onAccountCreated(createdPartner, resData.message || `Operator "${partnerName.trim()}" registered successfully!`, role);
         }
         onClose();
       }
@@ -543,12 +559,14 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
             </View>
             <View style={[styles.inputGroup, { marginTop: 12 }]}>
               <Text style={styles.label}>UNDER</Text>
-              <Dropdown
+              <SearchSelect
                 value={parentSel}
                 options={parentOptions}
                 onChange={(v) => setParentSel(String(v))}
                 disabled={levelDef.role === 'admin' && levelDef.parentLevel === 0}
                 placeholder="Select…"
+                searchPlaceholder="Search partner, level or #id…"
+                accent="#0f766e"
               />
               <Text style={[styles.manualModeHelpText, { marginTop: 6 }]}>
                 Super Distributor › Distributor › Sub Distributor › Operator. A partner can go under the super admin or any higher level. Admin levels can only view their data; the super admin sets their margins on each operator's plans.
@@ -631,7 +649,7 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
 
           <View style={[styles.row, isMobile && styles.rowMobile]}>
             <View style={[styles.inputGroup, { flex: 1 }]}>
-              <Text style={styles.label}>LOGIN USERNAME *</Text>
+              <Text style={styles.label}>LOGIN USERNAME * <Text style={{ color: '#0f766e' }}>(pol_ is added)</Text></Text>
               <TextInput
                 style={styles.input}
                 placeholder="Enter login username"
@@ -642,15 +660,25 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
             </View>
 
             <View style={[styles.inputGroup, { flex: 1 }]}>
-              <Text style={styles.label}>LOGIN PASSWORD (MIN 8) *</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Enter login password"
-                value={password}
-                onChangeText={setPassword}
-                secureTextEntry
-                placeholderTextColor={COLORS.textDim}
-              />
+              <Text style={styles.label}>LOGIN PASSWORD <Text style={{ color: COLORS.textDim }}>(default · can't be changed here)</Text></Text>
+              <View style={[styles.input, { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#f1f5f9' }]}>
+                <Feather name="lock" size={14} color="#94a3b8" />
+                <TextInput
+                  style={{ flex: 1, fontSize: 14, fontWeight: '700', color: '#334155', outlineStyle: 'none' }}
+                  value={defaultPw.value}
+                  editable={false}
+                  secureTextEntry={!showPw}
+                  selectTextOnFocus={showPw}
+                  placeholder={defaultPw.state === 'loading' ? 'Loading…' : defaultPw.state === 'error' ? 'Not set on the server' : 'Default partner password'}
+                  placeholderTextColor={COLORS.textDim}
+                />
+                {defaultPw.value ? (
+                  <TouchableOpacity onPress={() => setShowPw((v) => !v)} accessibilityLabel={showPw ? 'Hide password' : 'Show password'} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                    <Feather name={showPw ? 'eye-off' : 'eye'} size={16} color="#64748b" />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              <Text style={[styles.manualModeHelpText, { marginTop: 6 }]}>Tell this to the partner. They can change it from the menu after the first login.</Text>
             </View>
           </View>
         </View>

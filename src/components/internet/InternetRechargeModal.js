@@ -4,6 +4,7 @@ import { COLORS } from '../../constants/theme';
 import { OneBssApi } from '../../services/oneBssApi';
 import { ModalShell, Btn, KV, Note, SearchSelect } from './shared';
 import { formatApiDate } from '../CustomerAccountsOverview';
+import { confirmDialog } from '../confirm/confirmDialog';
 
 const money = (v) => {
   const n = Number(v);
@@ -20,7 +21,7 @@ export const filterMappedPlans = (plans) =>
     .filter((p) => p.subplans.length > 0);
 
 /**
- * Recharge / Advance Renewal modal for one internet account.
+ * Recharge / Renewal modal for one internet account.
  * Plans come from internet_plan_mapping.php?partner_id=<account's operator>, filtered to mapped
  * sub-plans. The account's current package / sub-plan (from customer_lookup) is pre-selected
  * when it is mapped; the user can pick any other mapped package + sub-plan.
@@ -28,10 +29,12 @@ export const filterMappedPlans = (plans) =>
  * Props:
  *  visible, onClose
  *  account      raw internet_accounts[i] (internet_id, partner_id, package_id, subplan_id, username, expiration…)
- *  advance      true = Advance Renewal (plan still running), false = Recharge
+ *  advance      true = Renewal (plan still running), false = Recharge
  *  onConfirm(packageId, subPlanId) -> Promise<boolean>   performs the recharge; true closes the modal
+ *  onChangePlan(account)  Renewal of a running account on another package (or one not in our BSS):
+ *               nothing is booked for the expiry any more — it moves with Change plan instead
  */
-export const InternetRechargeModal = ({ visible, onClose, account, advance, onConfirm }) => {
+export const InternetRechargeModal = ({ visible, inline = false, onClose, account, advance, onConfirm, renewalOnly = false, onChangePlan = null }) => {
   const [plans, setPlans] = useState([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -58,7 +61,14 @@ export const InternetRechargeModal = ({ visible, onClose, account, advance, onCo
           setLoadError(body.message || `Could not load plans (HTTP ${res.status}).`);
           return;
         }
-        const mapped = filterMappedPlans(Array.isArray(body.data) ? body.data : body.data?.data);
+        let mapped = filterMappedPlans(Array.isArray(body.data) ? body.data : body.data?.data);
+        if (advance && renewalOnly) {
+          // Renewal: the current package only (another plan = Change plan)
+          const cp = mapped.find((p) => String(p.plan_id) === String(account.package_id));
+          const cs = cp?.subplans.find((sp) => String(sp.sub_plan_id) === String(account.subplan_id));
+          // current package not in the plan list: it can't be renewed — Change plan moves it now
+          if (cp && cs) mapped = [{ ...cp, subplans: [cs] }];
+        }
         setPlans(mapped);
         if (mapped.length === 0) return;
 
@@ -69,7 +79,7 @@ export const InternetRechargeModal = ({ visible, onClose, account, advance, onCo
           setPlanId(curPlan.plan_id);
           setSubPlanId(curSub.sub_plan_id);
         } else if (advance) {
-          // Advance renewal is only for the current package — nothing to pre-select.
+          // current package not in the plan list: Change plan (nothing is booked any more)
           setCurrentNotMapped(true);
         } else {
           setCurrentNotMapped(true);
@@ -102,6 +112,14 @@ export const InternetRechargeModal = ({ visible, onClose, account, advance, onCo
 
   const confirm = async () => {
     if (!selectedPlan || !selectedSub || submitting) return;
+    const ok0 = await confirmDialog({
+      title: advance && !isChange ? 'Renew this internet account?' : 'Recharge this internet account?',
+      description: 'The amount is debited from the wallet as soon as you continue.',
+      lines: [['Account', account.username || `Internet #${account.internet_id}`], ['Plan', `${selectedPlan.plan_name} · ${selectedSub.sub_plan_name}`],
+              ['Amount', money(selectedSub.mapped_price ?? selectedSub.base_price)]],
+      confirmLabel: advance && !isChange ? 'Yes, renew' : 'Yes, recharge',
+    });
+    if (!ok0) return;
     setSubmitting(true);
     try {
       const ok = await onConfirm(selectedPlan.plan_id, selectedSub.sub_plan_id);
@@ -112,11 +130,13 @@ export const InternetRechargeModal = ({ visible, onClose, account, advance, onCo
   };
 
   if (!account) return null;
-  const title = advance ? 'Advance Renewal' : 'Recharge';
+  // a running account can only renew its own package; another one (or a package not in our BSS) = Change plan
+  const needsChange = !!advance && (currentNotMapped || !!isChange);
+  const title = advance ? 'Renewal' : 'Recharge';
   const currentPlanText = [account.package_name || (account.package_id ? `Package #${account.package_id}` : ''), account.subplan_name || (account.subplan_id ? `Sub plan #${account.subplan_id}` : '')].filter(Boolean).join(' · ');
 
   return (
-    <ModalShell
+    <ModalShell inline={inline}
       visible={visible}
       title={`${title} — ${account.username || `Internet #${account.internet_id}`}`}
       icon={advance ? 'fast-forward' : 'refresh-cw'}
@@ -128,11 +148,11 @@ export const InternetRechargeModal = ({ visible, onClose, account, advance, onCo
         <>
           <Btn label="Cancel" kind="ghost" onPress={onClose} disabled={submitting} />
           <Btn
-            label={advance ? 'Confirm Advance Renewal' : 'Confirm Recharge'}
+            label={advance ? 'Confirm Renewal' : 'Confirm Recharge'}
             kind="orange"
             onPress={confirm}
             loading={submitting}
-            disabled={!selectedSub || loading || (advance && currentNotMapped)}
+            disabled={!selectedSub || loading || needsChange}
           />
         </>
       }
@@ -152,32 +172,21 @@ export const InternetRechargeModal = ({ visible, onClose, account, advance, onCo
       ) : plans.length === 0 ? (
         <Note text="No internet plans are mapped to this operator yet. Ask your admin to map plans before recharging." />
       ) : (
-        advance ? (
-          // ADVANCE RENEWAL: the current package only — no package / duration choice.
-          currentNotMapped || !selectedSub ? (
-            <Note
-              tone="error"
-              text="This account's current package is not in this operator's plan list, so it cannot be renewed in advance. Ask the admin to map the package, or recharge with a new package after the plan expires."
-            />
-          ) : (
-            <>
-              <View style={[styles.summary, { marginTop: 16 }]}>
-                <KV label="Renewing" value={`${selectedPlan.plan_name} · ${selectedSub.sub_plan_name}`} bold />
-                <KV label="Validity" value={`${selectedSub.plan_validity} days, added after the current expiry`} />
-                <KV label="Wallet debit" value={money(selectedSub.mapped_price ?? selectedSub.base_price)} bold />
-              </View>
-              <Note
-                tone="info"
-                text={`Advance renewal keeps the current package. The new period starts when the current one ends (${formatApiDate(account.expiration)}). To change the package, recharge after it expires.`}
-              />
-            </>
-          )
-        ) : (
         <>
-          {currentNotMapped ? (
+          {needsChange ? (
+            <View style={styles.changeBox}>
+              <Text style={styles.changeText}>
+                {currentNotMapped
+                  ? `The current package is not in this operator's plan list, so it can't be renewed. Use Change plan to move the account to one of your plans now (active till ${formatApiDate(account.expiration)}).`
+                  : `This account is active till ${formatApiDate(account.expiration)}. Renewal keeps the current package — use Change plan to move it to another plan now.`}
+              </Text>
+              {onChangePlan ? <Btn label="Change plan" icon="repeat" kind="orange" onPress={() => onChangePlan(account)} disabled={submitting} /> : null}
+            </View>
+          ) : currentNotMapped ? (
             <Note tone="info" text="The account's current plan is not mapped for this operator, so another plan has been pre-selected. Please confirm the package and sub plan." />
           ) : null}
 
+          {advance && currentNotMapped ? null : (<>
           <Text style={styles.sectionLabel}>PACKAGE ({plans.length})</Text>
           <SearchSelect
             value={planId}
@@ -188,7 +197,8 @@ export const InternetRechargeModal = ({ visible, onClose, account, advance, onCo
             options={plans.map((p) => ({
               value: p.plan_id,
               label: `${p.plan_name}${String(p.plan_id) === String(account.package_id) ? '  (current)' : ''}`,
-              sub: [p.data, `${p.subplans.length} sub plan${p.subplans.length === 1 ? '' : 's'}`].filter(Boolean).join(' · '),
+              tags: ['internet'],
+              sub: p.data || '',
               search: p.subplans.map((sp) => `${sp.sub_plan_name} ${sp.plan_validity} days`).join(' '),
             }))}
             onChange={(id) => {
@@ -221,22 +231,15 @@ export const InternetRechargeModal = ({ visible, onClose, account, advance, onCo
 
           {selectedSub ? (
             <View style={[styles.summary, { marginTop: 16 }]}>
-              <KV label="New plan" value={`${selectedPlan.plan_name} · ${selectedSub.sub_plan_name}`} bold />
+              <KV label={advance && !isChange ? 'Renewing' : 'New plan'} value={`${selectedPlan.plan_name} · ${selectedSub.sub_plan_name}`} bold />
               <KV label="Validity" value={`${selectedSub.plan_validity} days`} />
-              <KV label="Wallet debit" value={money(selectedSub.mapped_price ?? selectedSub.base_price)} bold />
+              <KV label="Price" value={money(selectedSub.mapped_price ?? selectedSub.base_price)} bold />
 
             </View>
           ) : null}
 
-          <Note
-            text={
-              'Recharge: the plan starts now.' +
-              (isChange ? ' The account will be moved to the selected package.' : '') +
-              ' The operator wallet is debited immediately.'
-            }
-          />
+          </>)}
         </>
-        )
       )}
     </ModalShell>
   );
@@ -246,5 +249,7 @@ const styles = StyleSheet.create({
   summary: { padding: 12, borderRadius: 10, backgroundColor: COLORS.bgSecondary, borderWidth: 1, borderColor: 'rgba(0,0,0,0.06)' },
   loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 20, justifyContent: 'center' },
   muted: { fontSize: 11, color: '#64748b', marginTop: 2 },
+  changeBox: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginTop: 12, padding: 12, borderRadius: 10, backgroundColor: '#fff7ed', borderWidth: 1, borderColor: '#fed7aa' },
+  changeText: { flex: 1, minWidth: 220, fontSize: 13, color: '#9a3412', fontWeight: '600' },
   sectionLabel: { fontSize: 11, fontWeight: '800', color: '#64748b', letterSpacing: 0.5, marginTop: 16, marginBottom: 8 },
 });

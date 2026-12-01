@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, ActivityIndicator } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from './toast/toast';
 import { COLORS } from '../constants/theme';
 import { OneBssApi } from '../services/oneBssApi';
 import { parseApiDate, formatApiDate } from './CustomerAccountsOverview';
@@ -111,7 +111,7 @@ export const ProviderWalletSyncPanel = ({ partnerId = null, refreshSignal = 0, o
             {!compact ? <Text style={[s.td, { fontWeight: '700' }]} numberOfLines={1}>· {r.partner_name || 'Partner'} #{r.partner_id}</Text> : null}
           </View>
           <Text style={s.sub} numberOfLines={2}>
-            {fmt(r.created_at)} · {r.source === 'manual' ? `by ${r.created_by || 'super admin'}` : r.source === 'payu' ? 'PayU top-up' : r.source === 'hdfc' ? 'HDFC top-up' : 'Razorpay top-up'}
+            {fmt(r.created_at)} · {r.source === 'manual' ? `by ${r.created_by || 'super admin'}` : r.source === 'payu' ? 'PayU top-up' : r.source === 'hdfc' ? 'HDFC top-up' : r.source === 'recharge' ? 'Renewal cost (single wallet)' : 'Razorpay top-up'}
             {r.provider_partner_id ? ` · ${r.provider === 'internet' ? 'RADIUS partner' : 'IPTV operator'} ${r.provider_partner_id}` : ''}
             {r.attempts ? ` · tried ${r.attempts}×` : ''}
             {r.remark ? ` · ${r.remark}` : ''}

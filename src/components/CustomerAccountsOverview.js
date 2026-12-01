@@ -4,7 +4,9 @@ import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { CustomerPhoto, isAadhaarVerified, isRadiusVerified, aadhaarBlocksRecharge, iptvLabel, ModalShell, Btn, sharedStyles } from './internet/shared';
 import { OneBssApi } from '../services/oneBssApi';
-import { toast } from 'react-toastify';
+import { toast } from './toast/toast';
+import { CustomerAppLoginPanel } from './CustomerAppLoginPanel';
+import { OnlineRechargeSetupModal, ONLINE_TYPES } from './OnlineRechargeSetupModal';
 import { CustomerLocationModal } from './CustomerLocationModal';
 
 // ---------- helpers ----------
@@ -134,7 +136,7 @@ export const normaliseIptvAccount = (acc, index) => ({
   key: `iptv_${acc.id ?? index}`,
   id: acc.id,
   title: iptvLabel(acc),
-  subtitle: [clean(acc.device_name) && clean(acc.pioneer_stb_id) ? `STB ${acc.pioneer_stb_id}` : '', clean(acc.branch_name) ? `Branch ${acc.branch_name}` : '', `IPTV #${acc.id}`].filter(Boolean).join(' · '),
+  subtitle: [clean(acc.device_name) && (clean(acc.stb_box) || clean(acc.pioneer_stb_id)) ? `STB ${clean(acc.stb_box) || acc.pioneer_stb_id}` : '', clean(acc.branch_name) ? `Branch ${acc.branch_name}` : '', `IPTV #${acc.id}`].filter(Boolean).join(' · '),
   statusText: clean(acc.sts) || 'Unknown',
   statusColor: null,
   online: false,
@@ -214,7 +216,7 @@ const AadhaarLine = ({ raw, onVerify }) => {
   );
 };
 
-const AccountCard = ({ account, isMobile, onInternetRecharge, onIptvRecharge, onOttRecharge, onOttDeactivate, onVerify, onVerifyCustomer, onDetails, onRecheck, onRename, readOnly, customerMobile = '', onUnlinkIptv }) => {
+const AccountCard = ({ account, onlinePlan, isMobile, onInternetRecharge, onChangePlan, onIptvRecharge, onOttRecharge, onOttDeactivate, onVerify, onVerifyCustomer, onDetails, onRecheck, onRename, readOnly, customerMobile = '', onUnlinkIptv }) => {
   // IPTV account linked by hand: registered at Pioneer on another mobile than the customer's
   const iptvMobile = account.kind === 'iptv' ? String(account.raw?.iptv_mobile || '').replace(/\D/g, '').slice(-10) : '';
   const linkedByHand = iptvMobile.length === 10 && iptvMobile !== String(customerMobile || '').replace(/\D/g, '').slice(-10);
@@ -239,14 +241,17 @@ const AccountCard = ({ account, isMobile, onInternetRecharge, onIptvRecharge, on
       primary = onVerifyCustomer ? { label: 'Verify Customer', icon: 'user-check', bg: '#2563eb', onPress: () => onVerifyCustomer(account.raw) } : null;
     } else if (needsAadhaar) {
       primary = onVerify ? { label: 'Verify Aadhaar', icon: 'shield', bg: '#2563eb', onPress: () => onVerify(account.raw) } : null;
-    } else if ((isInternet || account.kind === 'iptv') && account.raw?.combo_lock) {
-      primary = null; // shown as a note
-    } else if (account.kind === 'ott') {
-      primary = onOttRecharge ? { label: isAdvance ? 'Advance renewal' : 'Recharge', icon: isAdvance ? 'fast-forward' : 'play-circle', bg: k.color, onPress: () => onOttRecharge(account.raw) } : null;
     } else if (isInternet) {
-      primary = onInternetRecharge ? { label: isAdvance ? 'Advance renewal' : 'Recharge', icon: isAdvance ? 'fast-forward' : 'refresh-cw', bg: '#ea580c', disabled: !account.canRechargeAny, onPress: () => onInternetRecharge(account.raw, isAdvance) } : null;
+      // Recharge / Renewal lives on the internet account only: it offers Internet, the combos,
+      // IPTV and OTT (the STB / OTT account bound to this internet account)
+      if (isAdvance && account.raw?.plan_in_bss === false) {
+        // running on a package not in our BSS: it can't be renewed (nothing is booked for the
+        // expiry any more) — Change plan moves it to one of the operator's plans now
+        primary = onChangePlan ? { label: 'Change plan', icon: 'trending-up', bg: '#0f766e', onPress: () => onChangePlan(account.raw) } : null;
+      } else
+      primary = onInternetRecharge ? { label: isAdvance ? 'Renewal' : 'Recharge', icon: isAdvance ? 'fast-forward' : 'refresh-cw', bg: '#ea580c', onPress: () => onInternetRecharge(account.raw, isAdvance) } : null;
     } else {
-      primary = onIptvRecharge ? { label: isAdvance ? 'Advance renewal' : 'Recharge', icon: isAdvance ? 'fast-forward' : 'refresh-cw', bg: k.color, onPress: () => onIptvRecharge(account.raw) } : null;
+      primary = null; // IPTV / OTT: recharged from their internet account
     }
   }
 
@@ -314,8 +319,8 @@ const AccountCard = ({ account, isMobile, onInternetRecharge, onIptvRecharge, on
         <Text style={[styles.planText, !hasPlan && { color: '#94a3b8', fontWeight: '500' }]} numberOfLines={1}>
           {hasPlan ? `${account.planLabel}${account.subplanLabel && account.subplanLabel !== '—' ? `, ${account.subplanLabel}` : ''}` : 'No package yet'}
         </Text>
-        {(isInternet || account.kind === 'iptv') && account.raw?.customer_price !== null && account.raw?.customer_price !== undefined ? (
-          <Text style={styles.priceText}>₹{Number(account.raw.customer_price).toFixed(0)}{account.kind === 'iptv' ? ' base' : ''}</Text>
+        {(onlinePlan !== undefined ? onlinePlan : account.raw?.online_plan) ? (
+          <Text style={styles.priceText} title={`Online recharge: ${(onlinePlan || account.raw.online_plan).package_name}`}>Online ₹{Number((onlinePlan || account.raw.online_plan).customer_price).toFixed(0)}</Text>
         ) : null}
       </View>
 
@@ -420,14 +425,421 @@ export const defaultRechargeType = (account) => {
  *  onInternetRecharge(rawInternetAccount, advance)  opens the plan-picker recharge modal
  *  onVerify(rawInternetAccount)                     opens Verify Customer (required before recharge)
  */
-export const CustomerAccountsOverview = ({ customer, loading = false, syncing = false, syncState = null, onBack, onOpenDetails, onInternetRecharge, onIptvRecharge, onVerify, onVerifyCustomer, onRefresh, onModifyMobile: onModifyMobileProp, onAddIptv, onComboRecharge: onComboRechargeProp, onRecheck, onOttRecharge, onAddOtt: onAddOttProp, onOttDeactivate, onUnlinkIptv, readOnly = false, operatorNames = {} }) => {
+/**
+ * The customer's account cards in one row, on top of an account's details page: the open one
+ * highlighted, a tap on another opens its details (an OTT card opens the accounts page, where
+ * OTT is handled). "All accounts" goes to the accounts page with every action.
+ */
+/**
+ * The accounts in strip order: each internet account followed by the IPTV / OTT account linked
+ * to it (its combo, or bound to it), with { link: 'combo' | 'bound' } between them; then the rest.
+ */
+export const linkedAccountOrder = (customer) => {
+  const nets = (customer?.internet_accounts || []).map(normaliseInternetAccount);
+  const tvs = (customer?.iptv_accounts || []).map(normaliseIptvAccount);
+  const otts = (customer?.ott_accounts || []).map(normaliseOttAccount);
+  const used = new Set();
+  const out = [];
+  nets.forEach((n) => {
+    out.push(n);
+    const lock = n.raw?.combo_lock;
+    const pick = (list, idOf) => list.filter((a) => !used.has(a.key) && (
+      (lock && idOf(lock) && String(idOf(lock)) === String(a.id))
+      || (a.raw?.internet_id && String(a.raw.internet_id) === String(n.id))
+    ));
+    [...pick(tvs, (l) => l.iptv_id), ...pick(otts, (l) => l.ott_id)].forEach((a) => {
+      used.add(a.key);
+      const viaCombo = !!(lock && ((a.kind === 'iptv' && String(lock.iptv_id) === String(a.id)) || (a.kind === 'ott' && String(lock.ott_id) === String(a.id))));
+      out.push({ link: viaCombo ? 'combo' : 'bound', key: `link_${n.key}_${a.key}`, combo: viaCombo ? lock.combo_name : null });
+      out.push(a);
+    });
+  });
+  [...tvs, ...otts].forEach((a) => { if (!used.has(a.key)) out.push(a); });
+  return out;
+};
+
+export const AccountCardsStrip = ({ customer, active, onSelect, onAllAccounts, comboSlot = null, onAddIptv = null, onAddOtt = null }) => {
+  const { width } = useWindowDimensions();
+  const isMobile = width < 768;
+  // like the All accounts page: an empty IPTV / OTT card when the customer has none and the
+  // operator was given that service
+  // registered with Pioneer but no set-top box linked yet: that card, not "Add IPTV"
+  const iptvNoDevices = !!customer && !(customer.iptv_accounts || []).length && customer.iptv_sync_status === 'no_devices';
+  const needIptv = !!onAddIptv && !!customer && !(customer.iptv_accounts || []).length && !iptvNoDevices;
+  const needOtt = !!onAddOtt && !!customer && !(customer.ott_accounts || []).length;
+  const [stripServices, setStripServices] = useState(null);
+  useEffect(() => {
+    setStripServices(null);
+    if (!customer?.cust_id || (!needIptv && !needOtt)) return undefined;
+    let alive = true;
+    OneBssApi.getOperatorServices({ custId: customer.cust_id }).then((res) => {
+      if (alive && res?.ok && res.data?.success !== false && res.data?.data) setStripServices(res.data.data);
+    });
+    return () => { alive = false; };
+  }, [customer?.cust_id, needIptv, needOtt]);
+  // arrows on the sides when more cards are hidden left / right (plus the scrollbar below)
+  const scrollRef = React.useRef(null);
+  const [view, setView] = useState({ x: 0, w: 0, content: 0 });
+  const canLeft = view.x > 4;
+  const canRight = view.content - view.w - view.x > 4;
+  const step = (dir) => scrollRef.current && scrollRef.current.scrollTo({ x: Math.max(0, view.x + dir * Math.max(240, view.w * 0.8)), animated: true });
+  // the open card is scrolled into view
+  const activeKey = active ? `${active.kind}:${active.index}` : '';
+  useEffect(() => {
+    if (!scrollRef.current || !view.w || !customer) return;
+    const seq = linkedAccountOrder(customer);
+    const pos = seq.findIndex((a) => !a.link && `${a.kind}:${a.index}` === activeKey);
+    const cardW = (isMobile ? 210 : 236) + 10;
+    if (pos >= 0) {
+      const links = seq.slice(0, pos).filter((a) => a.link).length;
+      const left = 12 + (pos - links) * cardW - links * 10;
+      if (left < view.x || left + cardW > view.x + view.w) scrollRef.current.scrollTo({ x: Math.max(0, left - 12), animated: true });
+    }
+  }, [activeKey, view.w]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!customer) return null;
+  const seq = linkedAccountOrder(customer);
+  const cards = seq.filter((a) => !a.link);
+  const name = clean(customer.full_name || customer.name) || `Customer #${customer.cust_id}`;
+  return (
+    <View style={styles.stripWrap}>
+      <View style={styles.stripHead}>
+        <Feather name="user" size={14} color="#0f766e" />
+        <Text style={styles.stripName} numberOfLines={1}>{name}</Text>
+        <Text style={styles.stripSub} numberOfLines={1}>#{customer.cust_id} · {cards.length} account{cards.length === 1 ? '' : 's'}</Text>
+        <View style={{ flex: 1 }} />
+        {comboSlot}
+        {onAllAccounts ? (
+          <TouchableOpacity style={styles.stripAll} onPress={onAllAccounts}>
+            <Feather name="grid" size={13} color="#0f766e" />
+            <Text style={styles.stripAllText}>{isMobile ? 'All' : 'All accounts & actions'}</Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+      <View style={{ position: 'relative' }}>
+      <ScrollView
+        ref={scrollRef}
+        horizontal
+        showsHorizontalScrollIndicator
+        style={styles.stripScroll}
+        contentContainerStyle={styles.stripRow}
+        scrollEventThrottle={32}
+        onScroll={(e) => { const x = e.nativeEvent.contentOffset.x; setView((v) => (Math.abs(v.x - x) > 1 ? { ...v, x } : v)); }}
+        onLayout={(e) => { const w = e.nativeEvent.layout.width; setView((v) => ({ ...v, w })); }}
+        onContentSizeChange={(cw) => setView((v) => ({ ...v, content: cw }))}
+      >
+        {[...seq, ...(iptvNoDevices ? [{ empty: 'iptv_registered' }] : []), ...(needIptv && stripServices?.iptv === true ? [{ empty: 'iptv' }] : []), ...(needOtt && stripServices?.ott === true ? [{ empty: 'ott' }] : [])].map((a) => {
+          if (a.link) {
+            // the internet card and its IPTV / OTT card belong together (combo, or bound)
+            const combo = a.link === 'combo';
+            return (
+              <View key={a.key} style={styles.stripLink} accessibilityLabel={combo ? `Combo ${a.combo || ''}` : 'Linked accounts'}>
+                <View style={styles.stripLinkBadge}>
+                  <Feather name="link" size={20} color={combo ? '#d97706' : '#0f766e'} />
+                </View>
+              </View>
+            );
+          }
+          if (a.empty === 'iptv_registered') {
+            const k = KIND.iptv;
+            return (
+              <View key="empty-iptv-registered" style={[styles.stripCard, styles.stripEmpty, { width: isMobile ? 210 : 236 }]}>
+                <View style={styles.stripRegPill}><Text style={styles.stripRegPillText}>Customer Registered</Text></View>
+                <Text style={styles.stripEmptyText}>No devices linked</Text>
+                {onAllAccounts ? (
+                  <TouchableOpacity style={[styles.stripAdd, { borderColor: `${k.color}66` }]} onPress={onAllAccounts}>
+                    <Feather name="refresh-cw" size={12} color={k.color} />
+                    <Text style={[styles.stripAddText, { color: k.color }]}>Check devices</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            );
+          }
+          if (a.empty) {
+            const k = KIND[a.empty];
+            return (
+              <View key={`empty-${a.empty}`} style={[styles.stripCard, styles.stripEmpty, { width: isMobile ? 210 : 236 }]}>
+                <View style={[styles.stripIcon, { backgroundColor: k.soft, width: 30, height: 30, borderRadius: 15 }]}><Feather name={k.icon} size={15} color={k.color} /></View>
+                <Text style={styles.stripEmptyText}>No {k.label === 'IPTV' ? 'IPTV' : 'OTT'} account yet.</Text>
+                <TouchableOpacity style={[styles.stripAdd, { borderColor: `${k.color}66` }]} onPress={() => (a.empty === 'iptv' ? onAddIptv(customer) : onAddOtt(customer))}>
+                  <Feather name="plus" size={12} color={k.color} />
+                  <Text style={[styles.stripAddText, { color: k.color }]}>Add {a.empty === 'iptv' ? 'IPTV' : 'OTT'}</Text>
+                </TouchableOpacity>
+              </View>
+            );
+          }
+          const k = KIND[a.kind];
+          const on = active && active.kind === a.kind && Number(active.index) === Number(a.index);
+          const ex = describeExpiry(a.expiration);
+          return (
+            <TouchableOpacity key={a.key} activeOpacity={0.75} onPress={() => !on && onSelect && onSelect(a.kind, a.index)}
+              style={[styles.stripCard, { width: isMobile ? 210 : 236 }, on && { borderColor: k.color, backgroundColor: '#ffffff', boxShadow: `0 0 0 2px ${k.soft}` }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                <View style={[styles.stripIcon, { backgroundColor: k.soft }]}><Feather name={k.icon} size={13} color={k.color} /></View>
+                <Text style={[styles.stripKind, { color: k.color }]}>{k.label}</Text>
+                {a.showOnline ? <View style={[styles.stripDot, { backgroundColor: a.online ? '#10b981' : '#cbd5e1' }]} /> : null}
+                <View style={{ flex: 1 }} />
+                {on ? <Text style={[styles.stripOpen, { color: k.color }]}>Open</Text> : <Feather name="chevron-right" size={14} color="#94a3b8" />}
+              </View>
+              <Text style={styles.stripTitle} numberOfLines={1}>{a.title}</Text>
+              <Text style={styles.stripPlan} numberOfLines={1}>{a.planLabel && a.planLabel !== '—' ? a.planLabel : 'No package'}{a.subplanLabel && a.subplanLabel !== '—' ? ` · ${a.subplanLabel}` : ''}</Text>
+              <Text style={[styles.stripExp, { color: TONE[ex.tone].fg }]} numberOfLines={1}>{ex.text}</Text>
+              <ValidityBar account={a} />
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+      {canLeft ? (
+        <TouchableOpacity style={[styles.stripArrow, { left: 4 }]} onPress={() => step(-1)} accessibilityLabel="Earlier accounts">
+          <Feather name="chevron-left" size={18} color="#0f172a" />
+        </TouchableOpacity>
+      ) : null}
+      {canRight ? (
+        <TouchableOpacity style={[styles.stripArrow, { right: 4 }]} onPress={() => step(1)} accessibilityLabel="More accounts">
+          <Feather name="chevron-right" size={18} color="#0f172a" />
+        </TouchableOpacity>
+      ) : null}
+      </View>
+    </View>
+  );
+};
+
+/**
+ * One "Combo recharge" button. With several kinds (Internet + IPTV, Internet + OTT, all three)
+ * it opens a small menu; with one it opens that kind straight away. Nothing when none applies.
+ */
+export const ComboRechargeButton = ({ customer, onComboRecharge, onComboOttRecharge, onComboTriRecharge, stretch = false, small = false }) => {
+  const [menu, setMenu] = useState(false);
+  if (!customer) return null;
+  const n = (k) => (customer[k] || []).length;
+  const kinds = [
+    onComboRecharge && n('internet_accounts') && n('iptv_accounts') ? { id: 'iptv', label: 'Internet + IPTV', sub: 'Renew the internet and IPTV accounts together', icon: 'tv', color: '#db2777', run: () => onComboRecharge(customer) } : null,
+    onComboOttRecharge && n('internet_accounts') && n('ott_accounts') ? { id: 'ott', label: 'Internet + OTT', sub: 'Renew the internet and OTT accounts together', icon: 'play-circle', color: '#0284c7', run: () => onComboOttRecharge(customer) } : null,
+    onComboTriRecharge && n('internet_accounts') && n('iptv_accounts') && n('ott_accounts') ? { id: 'tri', label: 'Internet + IPTV + OTT', sub: 'Renew all three accounts together', icon: 'layers', color: '#7c3aed', run: () => onComboTriRecharge(customer) } : null,
+  ].filter(Boolean);
+  if (!kinds.length) return null;
+  return (
+    <View style={[{ position: 'relative', zIndex: 30 }, stretch && { alignSelf: 'stretch' }]}>
+      <TouchableOpacity
+        style={[styles.comboBtn, small && styles.comboBtnSmall, stretch && { justifyContent: 'center' }]}
+        onPress={() => (kinds.length === 1 ? kinds[0].run() : setMenu((v) => !v))}
+        title="Renew accounts together with a combo plan"
+      >
+        <Feather name="layers" size={small ? 14 : 16} color="#ffffff" />
+        <Text style={[styles.comboBtnText, small && { fontSize: 12.5 }]}>Combo recharge</Text>
+        {kinds.length > 1 ? <Feather name={menu ? 'chevron-up' : 'chevron-down'} size={small ? 14 : 16} color="#ffffff" /> : null}
+      </TouchableOpacity>
+      {menu && kinds.length > 1 ? (
+        <View style={styles.comboMenu}>
+          {kinds.map((k) => (
+            <TouchableOpacity key={k.id} style={styles.comboItem} onPress={() => { setMenu(false); k.run(); }}>
+              <View style={[styles.comboItemIcon, { backgroundColor: `${k.color}1a` }]}><Feather name={k.icon} size={15} color={k.color} /></View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.comboItemTitle}>{k.label}</Text>
+                <Text style={styles.comboItemSub}>{k.sub}</Text>
+              </View>
+            </TouchableOpacity>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+};
+
+/**
+ * The "Online recharge" box: one row per account (or combo) the customer may recharge online,
+ * with change / turn off. Used on the accounts page and (OnlineRechargeBox) on a details page.
+ */
+const OnlineToggle = ({ on, busy, disabled, onPress }) => (
+  <TouchableOpacity onPress={onPress} disabled={disabled || busy} accessibilityRole="switch" accessibilityState={{ checked: on }}
+    title={on ? 'Turn off online recharge for all accounts' : 'Turn on online recharge'} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+    {busy ? <ActivityIndicator size="small" color="#10b981" /> : null}
+    <View style={[styles.switchTrack, { backgroundColor: on ? '#10b981' : '#cbd5e1', alignItems: on ? 'flex-end' : 'flex-start' }, disabled && { opacity: 0.6 }]}>
+      <View style={styles.switchKnob} />
+    </View>
+  </TouchableOpacity>
+);
+
+const OnlineRechargeList = ({ online, onlineEditable, isMobile, savingOnline, onAdd, onEdit, onOff, onOffAll }) => (
+  online && (online.plans.length || onlineEditable) && (online.accounts.internet.length || online.accounts.iptv.length || online.accounts.ott.length) ? (
+        <View style={styles.olBox}>
+          <View style={styles.olHead}>
+            <Feather name="smartphone" size={15} color="#047857" />
+            <Text style={styles.olTitle}>Online recharge</Text>
+            <Text style={[styles.olCount, !online.plans.length && { backgroundColor: '#f1f5f9', color: '#64748b' }]}>{online.plans.length ? `On · ${online.plans.length} account${online.plans.length === 1 ? '' : 's'}` : 'Off'}</Text>
+            <View style={{ flex: 1 }} />
+            {onlineEditable && online.plans.length && !isMobile ? (
+              <TouchableOpacity style={styles.olAdd} onPress={() => onAdd()}>
+                <Feather name="plus" size={13} color="#047857" />
+                <Text style={styles.olAddText}>Add for another account</Text>
+              </TouchableOpacity>
+            ) : null}
+            {/* on / off: off -> set it up; on -> turn it off for every account */}
+            <OnlineToggle on={!!online.plans.length} busy={savingOnline === 'all'} disabled={!onlineEditable || (online.plans.length && !onOffAll)}
+              onPress={() => (online.plans.length ? onOffAll && onOffAll() : onAdd())} />
+          </View>
+          {onlineEditable && online.plans.length && isMobile ? (
+            // phone: the button on its own row under the title, full width
+            <View style={{ paddingHorizontal: 12, paddingTop: 10 }}>
+              <TouchableOpacity style={[styles.olAdd, { justifyContent: 'center', height: 36 }]} onPress={() => onAdd()}>
+                <Feather name="plus" size={13} color="#047857" />
+                <Text style={styles.olAddText}>Add for another account</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+          {!online.plans.length ? (
+            <Text style={styles.olEmpty}>{onlineEditable ? "The customer can't recharge any account online yet. Turn it on to choose the accounts and prices." : "The customer can't recharge any account online yet."}</Text>
+          ) : (
+            <>
+              {!isMobile ? (
+                <View style={[styles.olRow, styles.olRowHead]}>
+                  <Text style={[styles.olTh, { flex: 1.6 }]}>Account</Text>
+                  <Text style={[styles.olTh, { flex: 1 }]}>Type</Text>
+                  <Text style={[styles.olTh, { flex: 2 }]}>Package</Text>
+                  <Text style={[styles.olTh, { flex: 1, textAlign: 'right' }]}>Operator price</Text>
+                  <Text style={[styles.olTh, { flex: 1, textAlign: 'right' }]}>Customer pays</Text>
+                  <Text style={[styles.olTh, { width: 84, textAlign: 'right' }]}> </Text>
+                </View>
+              ) : null}
+              {online.plans.map((pl) => {
+                const t = ONLINE_TYPES.find((x) => x.id === pl.type);
+                const mine = onlineEditable && pl.can_change;
+                const actions = mine ? (
+                  <View style={{ flexDirection: 'row', gap: 6, justifyContent: 'flex-end', width: isMobile ? 'auto' : 84 }}>
+                    <TouchableOpacity style={styles.olIconBtn} onPress={() => onEdit(pl)} title="Change package or price"><Feather name="edit-2" size={13} color="#0f766e" /></TouchableOpacity>
+                    <TouchableOpacity style={[styles.olIconBtn, { borderColor: '#fecaca' }]} onPress={() => onOff(pl)} disabled={savingOnline === pl.id} title="Turn off online recharge">
+                      {savingOnline === pl.id ? <ActivityIndicator size="small" color="#dc2626" /> : <Feather name="power" size={13} color="#dc2626" />}
+                    </TouchableOpacity>
+                  </View>
+                ) : <View style={{ width: isMobile ? 0 : 84 }} />;
+                const typeTag = (
+                  <View style={styles.olType}>
+                    <Feather name={t?.icon || 'smartphone'} size={12} color="#047857" />
+                    <Text style={styles.olTypeText}>{pl.type.startsWith('internet_') ? `Combo · ${t?.label}` : t?.label}</Text>
+                  </View>
+                );
+                if (isMobile) {
+                  return (
+                    <View key={pl.id} style={styles.olCard}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <Text style={[styles.olAcc, { flex: 1 }]} numberOfLines={1}>{pl.accounts.map((a) => a.label).join(' + ')}</Text>
+                        {actions}
+                      </View>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>{typeTag}<Text style={styles.olPkg}>{pl.package_name}</Text></View>
+                      <Text style={[styles.olPkg, { marginTop: 6 }]}>Operator ₹{Number(pl.operator_price).toFixed(0)} · <Text style={{ fontWeight: '800', color: '#047857' }}>Customer ₹{Number(pl.customer_price).toFixed(0)}</Text></Text>
+                    </View>
+                  );
+                }
+                return (
+                  <View key={pl.id} style={styles.olRow}>
+                    <View style={{ flex: 1.6, minWidth: 0 }}>
+                      <Text style={styles.olAcc} numberOfLines={1}>{pl.accounts.map((a) => a.label).join(' + ')}</Text>
+                      {pl.partner_name ? <Text style={styles.olSub} numberOfLines={1}>{pl.partner_name}</Text> : null}
+                    </View>
+                    <View style={{ flex: 1 }}>{typeTag}</View>
+                    <View style={{ flex: 2, minWidth: 0 }}>
+                      <Text style={styles.olPkg} numberOfLines={1}>{pl.package_name}</Text>
+                      {pl.validity_days ? <Text style={styles.olSub}>{pl.validity_days} days</Text> : null}
+                    </View>
+                    <Text style={[styles.olPkg, { flex: 1, textAlign: 'right', color: '#64748b' }]}>₹{Number(pl.operator_price).toFixed(0)}</Text>
+                    <Text style={[styles.olPrice, { flex: 1, textAlign: 'right' }]}>₹{Number(pl.customer_price).toFixed(0)}</Text>
+                    {actions}
+                  </View>
+                );
+              })}
+            </>
+          )}
+        </View>
+      ) : null
+);
+
+/** The same box with its own data and setup window, for an account's details page. */
+export const OnlineRechargeBox = ({ customer, readOnly = false, canOnlineAccess = true }) => {
+  const { width } = useWindowDimensions();
+  const isMobile = width < 768;
+  const [online, setOnline] = useState(null);
+  const [modal, setModal] = useState(null);
+  const [saving, setSaving] = useState(null);
+  useEffect(() => {
+    if (!customer?.cust_id) return undefined;
+    let alive = true;
+    OneBssApi.getOnlinePlans(customer.cust_id).then((res) => { if (alive && res.ok && res.data?.data) setOnline(res.data.data); });
+    return () => { alive = false; };
+  }, [customer?.cust_id]);
+  const editable = !readOnly && canOnlineAccess && !!online?.can_change;
+  const offAll = async () => {
+    const plans = (online?.plans || []).filter((x) => x.can_change);
+    if (!plans.length || (typeof window !== 'undefined' && !window.confirm(`Turn off online recharge for all ${plans.length} account(s) of this customer?`))) return;
+    setSaving('all');
+    let last = null;
+    for (const pl of plans) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await OneBssApi.turnOffOnlinePlan(pl.id);
+      if (!res.ok || res.data?.success === false) { toast.error(res.data?.message || 'Could not turn off online recharge.'); break; }
+      last = res.data.data;
+    }
+    setSaving(null);
+    if (last) { setOnline(last); toast.success('Online recharge turned off.'); }
+  };
+  const off = async (plan) => {
+    if (typeof window !== 'undefined' && !window.confirm(`Turn off online recharge of ${plan.accounts.map((a) => a.label).join(' + ')}?`)) return;
+    setSaving(plan.id);
+    const res = await OneBssApi.turnOffOnlinePlan(plan.id);
+    setSaving(null);
+    if (!res.ok || res.data?.success === false) { toast.error(res.data?.message || 'Could not turn off online recharge.'); return; }
+    toast.success(res.data?.message || 'Online recharge turned off.');
+    setOnline(res.data.data);
+  };
+  return (
+    <View style={{ marginTop: 8 }}>
+      <OnlineRechargeList online={online} onlineEditable={editable} isMobile={isMobile} savingOnline={saving}
+        onAdd={() => setModal({ editing: null })} onEdit={(pl) => setModal({ editing: pl })} onOff={off} onOffAll={offAll} />
+      <OnlineRechargeSetupModal visible={!!modal} editing={modal?.editing || null} onClose={() => setModal(null)}
+        custId={customer?.cust_id} state={online} onSaved={(d) => d && setOnline(d)} />
+    </View>
+  );
+};
+
+export const CustomerAccountsOverview = ({ customer, loading = false, syncing = false, syncState = null, onBack, onOpenDetails, onInternetRecharge, onChangePlan = null, onIptvRecharge, onVerify, onVerifyCustomer, onRefresh, onModifyMobile: onModifyMobileProp, onAddIptv, onComboRecharge: onComboRechargeProp, onComboOttRecharge: onComboOttRechargeProp, onComboTriRecharge: onComboTriRechargeProp, onRecheck, onOttRecharge, onAddOtt: onAddOttProp, onOttDeactivate, onUnlinkIptv, readOnly = false, operatorNames = {}, autoAddIptv = false, onAutoAddDone = null, canRename = true, canMerge = true, canOnlineAccess = true, canLocation = true, canAppLogin = true, canAppLoginEdit = true }) => {
   // Admins (super distributor / distributor / sub distributor) only view: no recharge, edits or adds.
   const onModifyMobile = readOnly ? null : onModifyMobileProp;
   const onComboRecharge = readOnly ? null : onComboRechargeProp;
+  const onComboOttRecharge = readOnly ? null : onComboOttRechargeProp;
+  const onComboTriRecharge = readOnly ? null : onComboTriRechargeProp;
   const onAddOtt = readOnly ? null : onAddOttProp;
-  // Online recharge switch per operator of this customer (customer_online_access.php).
-  const [onlineOverride, setOnlineOverride] = useState({});
+  // Online recharge per account (customer_online_plans.php): type, account(s), package, customer price.
+  const [online, setOnline] = useState(null);
+  const [onlineModal, setOnlineModal] = useState(null); // null | { editing: plan | null }
   const [savingOnline, setSavingOnline] = useState(null);
+  useEffect(() => {
+    if (!customer?.cust_id) return;
+    let alive = true;
+    OneBssApi.getOnlinePlans(customer.cust_id).then((res) => { if (alive && res.ok && res.data?.data) setOnline(res.data.data); });
+    return () => { alive = false; };
+  }, [customer?.cust_id]);
+  const onlineEditable = !readOnly && canOnlineAccess && !!online?.can_change;
+  const turnOffAllOnline = async () => {
+    const plans = online?.plans || [];
+    if (!plans.length || (typeof window !== 'undefined' && !window.confirm(`Turn off online recharge for all ${plans.length} account(s) of this customer?`))) return;
+    setSavingOnline('all');
+    let last = null;
+    for (const pl of plans.filter((x) => x.can_change)) {
+      // eslint-disable-next-line no-await-in-loop
+      const res = await OneBssApi.turnOffOnlinePlan(pl.id);
+      if (!res.ok || res.data?.success === false) { toast.error(res.data?.message || 'Could not turn off online recharge.'); break; }
+      last = res.data.data;
+    }
+    setSavingOnline(null);
+    if (last) { setOnline(last); toast.success('Online recharge turned off.'); }
+  };
+  const turnOffOnline = async (plan) => {
+    if (typeof window !== 'undefined' && !window.confirm(`Turn off online recharge of ${plan.accounts.map((a) => a.label).join(' + ')}?`)) return;
+    setSavingOnline(plan.id);
+    const res = await OneBssApi.turnOffOnlinePlan(plan.id);
+    setSavingOnline(null);
+    if (!res.ok || res.data?.success === false) { toast.error(res.data?.message || 'Could not turn off online recharge.'); return; }
+    toast.success(res.data?.message || 'Online recharge turned off.');
+    setOnline(res.data.data);
+  };
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
 
@@ -464,8 +876,19 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
   const offersOtt = !services || services.ott !== false;
   // The empty "Add IPTV" / "Add OTT" cards and tabs only when the operator really has that
   // service's plans assigned (known true — not while loading, not in read-only views).
-  const showIptvSlot = services?.iptv === true && !readOnly;
-  const showOttSlot = services?.ott === true && !!onAddOtt;
+  // No "Add IPTV" / "Add OTT" cards any more: IPTV and OTT accounts are made from the internet
+  // account's Recharge (Internet + IPTV / OTT) when the customer has none. Only the
+  // "Customer Registered · No devices linked" card stays.
+  const showIptvSlot = false;
+  const showOttSlot = false;
+
+  // "Add IPTV" pressed on a details page's account cards: start it here once
+  const addIptvRef = React.useRef(null);
+  useEffect(() => {
+    if (!autoAddIptv || !customer?.cust_id || !addIptvRef.current) return;
+    if (onAutoAddDone) onAutoAddDone();
+    addIptvRef.current();
+  }, [autoAddIptv, customer?.cust_id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!customer) return null;
 
@@ -570,6 +993,7 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
   // - If multiple branches are returned from DB, shows dropdown for selecting a branch.
   // - If single branch is returned from DB, automatically selects and provisions that branch.
   // - If no branch is found in DB, allows user to input their branch code.
+  addIptvRef.current = () => handleAddIptvDirect();
   const handleAddIptvDirect = async () => {
     const rawMobile = clean(customer.mobile || customer.MobileNumber || (customer.internet_accounts?.[0]?.mobile) || '');
     const digitsOnly = rawMobile.replace(/\D/g, '');
@@ -585,12 +1009,14 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
       const partnerId = customer?.internet_accounts?.[0]?.partner_id || customer?.partner_id;
       let branchList = [];
       try {
-        const res = await OneBssApi.getIptvBranchMapping(partnerId);
+        // only the branches given to this operator (its own Pioneer branches)
+        const res = await OneBssApi.getIptvBranchMapping(partnerId, true);
         if (res?.data) {
           if (Array.isArray(res.data.data)) branchList = res.data.data;
           else if (Array.isArray(res.data.branches)) branchList = res.data.branches;
           else if (Array.isArray(res.data)) branchList = res.data;
         }
+        branchList = branchList.filter((b) => typeof b !== 'object' || b === null || b.is_assigned === undefined || b.is_assigned === true || b.is_assigned == 1);
       } catch (e) {
         console.warn('Failed to fetch IPTV branch mapping:', e);
       }
@@ -646,10 +1072,12 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
   const renderCards = (list) =>
     list.map((acc) => (
       <AccountCard
+        onlinePlan={online ? (online.plans.find((pl) => pl[`${acc.kind}_id`] === Number(acc.id)) || null) : undefined}
         key={acc.key}
         account={acc}
         isMobile={isMobile}
         onInternetRecharge={onInternetRecharge}
+        onChangePlan={onChangePlan}
         onIptvRecharge={onIptvRecharge}
         onVerify={onVerify}
         onVerifyCustomer={onVerifyCustomer}
@@ -658,7 +1086,7 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
         onOttDeactivate={onOttDeactivate}
         readOnly={readOnly}
         onDetails={(a) => onOpenDetails(a.kind, a.index)}
-        onRename={(raw) => { setRenameText(raw?.device_name || ''); setRenameFor(raw); }}
+        onRename={canRename ? (raw) => { setRenameText(raw?.device_name || ''); setRenameFor(raw); } : null}
         customerMobile={customer?.mobile || customer?.cust_mobileno || ''}
         onUnlinkIptv={onUnlinkIptv}
       />
@@ -703,12 +1131,10 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
   const address = clean(customer.installation_address || customer.address).replace(/\s+/g, ' ');
   const aadhaarDone = internet.filter((a) => isAadhaarVerified(a.raw)).length;
 
-  const comboButton = onComboRecharge && internet.length > 0 && iptv.length > 0 ? (
-    <TouchableOpacity style={[styles.comboBtn, isMobile && { alignSelf: 'stretch', justifyContent: 'center' }]} onPress={() => onComboRecharge(customer)} title="Renew internet + IPTV together with a combo plan">
-      <Feather name="layers" size={15} color="#ffffff" />
-      <Text style={styles.comboBtnText}>Combo recharge</Text>
-    </TouchableOpacity>
-  ) : null;
+  const comboButton = (
+    <ComboRechargeButton customer={customer} stretch={isMobile}
+      onComboRecharge={onComboRecharge} onComboOttRecharge={onComboOttRecharge} onComboTriRecharge={onComboTriRecharge} />
+  );
 
   const contactBlock = (
     <View style={{ gap: 8, marginTop: isMobile ? 0 : 8 }}>
@@ -745,7 +1171,7 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
           <Feather name="navigation" size={11} color="#2563eb" />
           <Text style={styles.miniBtnText}>Directions</Text>
         </TouchableOpacity>
-        {!readOnly ? (
+        {!readOnly && canLocation ? (
           <TouchableOpacity style={styles.miniBtn} onPress={() => setLocationModalVisible(true)} title="Pin the customer's location">
             <Feather name="crosshair" size={11} color="#2563eb" />
             <Text style={styles.miniBtnText}>Set location</Text>
@@ -855,46 +1281,21 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
               </Text>
             ) : null}
           </View>
-          {Array.isArray(customer.online_recharge) && customer.online_recharge.length > 0 ? (
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              {customer.online_recharge.map((o) => {
-                const key = String(o.partner_id);
-                const on = onlineOverride[key] !== undefined ? onlineOverride[key] : !!o.enabled;
-                return (
-                  <TouchableOpacity
-                    key={key}
-                    style={[styles.onlineRow, on && styles.onlineRowOn, (readOnly || savingOnline === key) && { opacity: readOnly ? 0.9 : 0.6 }]}
-                    disabled={readOnly || savingOnline === key}
-                    title={on ? 'The customer can recharge online' : 'The customer cannot recharge online'}
-                    onPress={async () => {
-                      setSavingOnline(key);
-                      const res = await OneBssApi.setCustomerOnlineAccess(customer.cust_id, o.partner_id, !on);
-                      setSavingOnline(null);
-                      if (!res.ok) {
-                        toast.error(res.data?.message || 'Could not change online recharge.');
-                        return;
-                      }
-                      setOnlineOverride((prev) => ({ ...prev, [key]: !on }));
-                      toast.success(res.data?.message || (on ? 'Online recharge turned off.' : 'Online recharge turned on.'));
-                    }}
-                  >
-                    <View style={[styles.switchTrack, { backgroundColor: on ? '#10b981' : '#cbd5e1', alignItems: on ? 'flex-end' : 'flex-start' }]}>
-                      <View style={styles.switchKnob} />
-                    </View>
-                    <Text style={[styles.onlineRowText, on && { color: '#047857' }]} numberOfLines={1}>
-                      Online recharge {on ? 'on' : 'off'}{customer.online_recharge.length > 1 ? ` (${operatorNames[key] || `operator #${key}`})` : ''}
-                    </Text>
-                    {savingOnline === key ? <ActivityIndicator size="small" color="#10b981" /> : null}
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          ) : null}
+          {/* online recharge: its own card (with the on / off toggle) at the bottom of the page */}
         </View>
       </View>
 
+      <OnlineRechargeSetupModal
+        visible={!!onlineModal}
+        editing={onlineModal?.editing || null}
+        onClose={() => setOnlineModal(null)}
+        custId={customer?.cust_id}
+        state={online}
+        onSaved={(d) => d && setOnline(d)}
+      />
+
       {/* Same person saved twice (older Add Customer runs) — offer to merge into this record */}
-      {!readOnly && Array.isArray(customer.same_person_records) && customer.same_person_records.length ? (
+      {!readOnly && canMerge && Array.isArray(customer.same_person_records) && customer.same_person_records.length ? (
         <View style={{ gap: 8, marginBottom: 16 }}>
           {customer.same_person_records.map((d) => {
             const parts = [d.accounts?.internet ? `${d.accounts.internet} internet` : '', d.accounts?.iptv ? `${d.accounts.iptv} IPTV` : '', d.accounts?.ott ? `${d.accounts.ott} OTT` : ''].filter(Boolean).join(', ');
@@ -967,6 +1368,12 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
         </View>
       )}
 
+      {/* Online recharge: one row per account (or combo pair) the customer may recharge online */}
+      <OnlineRechargeList online={online} onlineEditable={onlineEditable} isMobile={isMobile} savingOnline={savingOnline}
+        onAdd={() => setOnlineModal({ editing: null })} onEdit={(pl) => setOnlineModal({ editing: pl })} onOff={turnOffOnline} onOffAll={turnOffAllOnline} />
+
+      {/* the customer's own app login (customer mode) + what they paid online */}
+      {canAppLogin && customer?.cust_id ? <CustomerAppLoginPanel custId={customer.cust_id} canEdit={!readOnly && canAppLoginEdit} /> : null}
 
       <ModalShell
         visible={!!renameFor}
@@ -1038,7 +1445,7 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
                       <Feather name="map-pin" size={15} color="#8b5cf6" />
                       <Text style={styles.dropdownValueText}>
-                        {availableBranches.find((b) => b.branch_code === selectedBranchCode)?.branch_name || selectedBranchCode || 'Select Branch'}
+                        {selectedBranchCode ? (availableBranches.find((b) => b.branch_code === selectedBranchCode)?.branch_name || 'Branch') : 'Select Branch'}
                         {selectedBranchCode ? ` (${selectedBranchCode})` : ''}
                       </Text>
                     </View>
@@ -1067,9 +1474,6 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
                               <View style={{ flex: 1, marginLeft: 8 }}>
                                 <Text style={[styles.dropdownMenuItemText, isSelected && styles.dropdownMenuItemTextActive]}>
                                   {b.branch_name}
-                                </Text>
-                                <Text style={{ fontSize: 10, color: '#64748b' }}>
-                                  Code: {b.branch_code}
                                 </Text>
                               </View>
                             </TouchableOpacity>
@@ -1120,6 +1524,32 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
 };
 
 const styles = StyleSheet.create({
+  stripWrap: { backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 14, paddingTop: 10, paddingBottom: 4, marginBottom: 14, position: 'relative', zIndex: 20 },
+  stripRegPill: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 12, backgroundColor: '#dcfce7' },
+  stripRegPillText: { fontSize: 11, fontWeight: '700', color: '#15803d' },
+  stripEmpty: { alignItems: 'center', justifyContent: 'center', gap: 6, borderStyle: 'dashed' },
+  stripEmptyText: { fontSize: 12.5, fontWeight: '600', color: '#334155' },
+  stripAdd: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 7, borderWidth: 1, borderStyle: 'dashed', backgroundColor: '#ffffff' },
+  stripAddText: { fontSize: 12, fontWeight: '700' },
+  stripHead: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, paddingHorizontal: 12, marginBottom: 8, zIndex: 20 },
+  stripName: { fontSize: 13.5, fontWeight: '800', color: '#0f172a', flexShrink: 1 },
+  stripSub: { fontSize: 12, color: '#64748b' },
+  stripAll: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, height: 30, borderRadius: 8, borderWidth: 1, borderColor: '#99f6e4', backgroundColor: '#ffffff' },
+  stripAllText: { fontSize: 12, fontWeight: '700', color: '#0f766e' },
+  stripRow: { gap: 10, paddingHorizontal: 12, paddingBottom: 10 },
+  // two linked cards touch; the chain sits on the seam between them
+  stripLink: { width: 0, marginHorizontal: -10, alignSelf: 'stretch', position: 'relative', zIndex: 5, overflow: 'visible' },
+  stripLinkBadge: { position: 'absolute', left: -12, top: '50%', marginTop: -12, width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
+  stripScroll: { scrollbarWidth: 'thin', scrollbarColor: '#cbd5e1 transparent' },
+  stripArrow: { position: 'absolute', top: '50%', marginTop: -24, width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#e2e8f0', boxShadow: '0 2px 8px rgba(15,23,42,0.18)' },
+  stripCard: { borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 12, padding: 10, backgroundColor: '#ffffff', gap: 4 },
+  stripIcon: { width: 24, height: 24, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
+  stripKind: { fontSize: 11, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.3 },
+  stripDot: { width: 7, height: 7, borderRadius: 4 },
+  stripOpen: { fontSize: 11, fontWeight: '800' },
+  stripTitle: { fontSize: 13.5, fontWeight: '800', color: '#0f172a' },
+  stripPlan: { fontSize: 11.5, color: '#64748b' },
+  stripExp: { fontSize: 11.5, fontWeight: '700' },
   linkedRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3, flexWrap: 'wrap' },
   linkedText: { fontSize: 11.5, color: '#6d28d9', fontWeight: '600' },
   unlinkText: { fontSize: 11.5, fontWeight: '700', color: '#475569', textDecorationLine: 'underline' },
@@ -1127,7 +1557,7 @@ const styles = StyleSheet.create({
   backBtn: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#e5e9f0' },
   backBtnText: { fontSize: 12, fontWeight: '700', color: COLORS.textMain },
 
-  identityCard: { backgroundColor: '#ffffff', borderRadius: 16, borderWidth: 1, borderColor: '#e5e9f0', marginBottom: 16 },
+  identityCard: { backgroundColor: '#ffffff', borderRadius: 16, borderWidth: 1, borderColor: '#e5e9f0', marginBottom: 16, position: 'relative', zIndex: 5 },
   avatar: { width: 56, height: 56, borderRadius: 14, backgroundColor: '#0f172a', justifyContent: 'center', alignItems: 'center' },
   avatarText: { color: '#ffffff', fontSize: 20, fontWeight: '700' },
   custName: { fontSize: 21, fontWeight: '800', color: COLORS.textMain, letterSpacing: -0.3 },
@@ -1146,7 +1576,32 @@ const styles = StyleSheet.create({
   onlineRowText: { flex: 1, fontSize: 12, fontWeight: '600', color: '#64748b' },
   switchTrack: { width: 34, height: 20, borderRadius: 10, padding: 2 },
   switchKnob: { width: 16, height: 16, borderRadius: 8, backgroundColor: '#ffffff' },
-  comboBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, backgroundColor: '#db2777' },
+  comboBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, alignSelf: 'flex-start', paddingHorizontal: 16, height: 42, borderRadius: 10, backgroundColor: '#db2777' },
+  comboBtnSmall: { height: 34, paddingHorizontal: 12, gap: 6 },
+  olBox: { marginTop: 16, backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 14, overflow: 'hidden' },
+  olHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#eef2f6' },
+  olTitle: { fontSize: 14, fontWeight: '800', color: '#0f172a', flexShrink: 0 },
+  olCount: { fontSize: 11, fontWeight: '700', color: '#047857', backgroundColor: '#ecfdf5', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, overflow: 'hidden', flexShrink: 0, whiteSpace: 'nowrap' },
+  olAdd: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, height: 30, borderRadius: 8, borderWidth: 1, borderColor: '#a7f3d0', backgroundColor: '#f0fdf4' },
+  olAddText: { fontSize: 12, fontWeight: '700', color: '#047857' },
+  olEmpty: { fontSize: 12.5, color: '#64748b', padding: 16 },
+  olRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 11, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
+  olRowHead: { backgroundColor: '#f8fafc', paddingVertical: 8 },
+  olTh: { fontSize: 10.5, fontWeight: '800', color: '#64748b', textTransform: 'uppercase', letterSpacing: 0.4 },
+  olAcc: { fontSize: 13, fontWeight: '700', color: '#0f172a' },
+  olSub: { fontSize: 11, color: '#94a3b8', marginTop: 1 },
+  olPkg: { fontSize: 12.5, color: '#334155' },
+  olPrice: { fontSize: 13.5, fontWeight: '800', color: '#047857' },
+  olType: { flexDirection: 'row', alignItems: 'center', gap: 5, alignSelf: 'flex-start', backgroundColor: '#ecfdf5', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
+  olTypeText: { fontSize: 11, fontWeight: '700', color: '#047857' },
+  olIconBtn: { width: 30, height: 30, borderRadius: 8, borderWidth: 1, borderColor: '#99f6e4', alignItems: 'center', justifyContent: 'center', backgroundColor: '#ffffff' },
+  olCard: { padding: 12, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
+  comboBtnSub: { fontSize: 10.5, fontWeight: '600', color: 'rgba(255,255,255,0.85)', marginTop: 1 },
+  comboMenu: { position: 'absolute', top: '100%', right: 0, marginTop: 6, width: 280, backgroundColor: '#ffffff', borderRadius: 12, borderWidth: 1, borderColor: '#e2e8f0', padding: 6, boxShadow: '0px 12px 28px rgba(15,23,42,0.16)', zIndex: 40 },
+  comboItem: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: 9 },
+  comboItemIcon: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  comboItemTitle: { fontSize: 13.5, fontWeight: '800', color: '#0f172a' },
+  comboItemSub: { fontSize: 11.5, color: '#64748b', marginTop: 1 },
   comboBtnText: { fontSize: 13, fontWeight: '700', color: '#ffffff' },
   summaryBox: { minWidth: 72, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, backgroundColor: COLORS.bgSecondary, borderWidth: 1, borderColor: COLORS.glassBorder, alignItems: 'center' },
   summaryNum: { fontSize: 18, fontWeight: '800', color: COLORS.textMain },
@@ -1391,7 +1846,7 @@ const styles = StyleSheet.create({
 
   // ---- customer page ----
   topBar: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 14 },
-  identityMain: { padding: 18, gap: 12 },
+  identityMain: { padding: 18, gap: 12, position: 'relative', zIndex: 5 }, // above the strip, so the combo menu shows over it
   identityStrip: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingHorizontal: 18, paddingVertical: 10, borderTopWidth: 1, borderTopColor: '#eef2f7', backgroundColor: '#fbfcfd', borderBottomLeftRadius: 16, borderBottomRightRadius: 16 },
   stripStats: { flexDirection: 'row', flexWrap: 'wrap', gap: 18 },
   stripStat: { fontSize: 12.5, color: '#475569' },

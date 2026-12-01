@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, TextInput, ActivityIndicator, ScrollView, Image, Platform } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { toast } from 'react-toastify';
+import { toast } from '../toast/toast';
 import { COLORS } from '../../constants/theme';
 import { OneBssApi } from '../../services/oneBssApi';
 import { ModalShell, Btn, KV, Note, Dropdown, SearchSelect, sharedStyles, fixDocUrl, isImageUrl, openExternal } from './shared';
@@ -910,7 +910,7 @@ export const AuthLogsModal = ({ visible, onClose, internetId, username, inline =
 };
 
 // =====================================================================
-// VERIFY CUSTOMER — required before Recharge / Advance Renewal
+// VERIFY CUSTOMER — required before Recharge / Renewal
 // =====================================================================
 export const VerifyCustomerModal = ({ visible, onClose, internetId, username, customerName, onVerified }) => {
   const [saving, setSaving] = useState(false);
@@ -953,7 +953,7 @@ export const VerifyCustomerModal = ({ visible, onClose, internetId, username, cu
         <KV label="Customer" value={customerName} />
         <KV label="Username" value={username} bold />
       </View>
-      <Note text="Recharge and Advance Renewal are available only after the customer is verified." />
+      <Note text="Recharge and Renewal are available only after the customer is verified." />
     </ModalShell>
   );
 };

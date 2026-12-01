@@ -22,16 +22,14 @@ export const BULK_PERMS = {
   iptv: 'bulk.iptv_customers',
   ott: 'bulk.ott_customers',
   branches: 'bulk.branches',
-  plans: 'bulk.internet_plans',
-  iptv_plans: 'bulk.iptv_plans',
-  ott_plans: 'bulk.ott_plans',
   set_kyc: 'bulk.kyc',
-  set_pg: 'bulk.gateways',
+  set_pg: ['pg.assign', 'edit'], // gateway accounts per wallet (plan syncs moved to the Packages page)
   set_aadhaar: 'bulk.aadhaar_recharge',
   set_profile: 'bulk.profile_edit',
   keys: 'bulk.radius_keys',
 };
-export const canBulk = (user, cardId) => !!BULK_PERMS[cardId] && can(user, BULK_PERMS[cardId]);
+const bulkPair = (v) => (Array.isArray(v) ? v : [v, 'allow']);
+export const canBulk = (user, cardId) => !!BULK_PERMS[cardId] && can(user, ...bulkPair(BULK_PERMS[cardId]));
 export const canAnyBulk = (user) => Object.keys(BULK_PERMS).some((id) => canBulk(user, id));
 
 /**
@@ -54,8 +52,14 @@ const TAB_NEEDS = {
   subscribers: [['internet.customers', 'view'], ['iptv.customers', 'view'], ['ott.customers', 'view']], // the sidebar group
   iptv_customers: [['iptv.customers', 'view']],
   ott_customers: [['ott.customers', 'view']],
-  partners: [...Object.values(BULK_PERMS).map((k) => [k, 'allow']), ['partners.list', 'view'], ['partners.wallet_credit', 'allow'], ['partners.wallet_debit', 'allow'], ['partners.wallet_type', 'allow'], ['partners.plans', 'allow'], ['partners.branches', 'allow'], ['partners.kyc', 'allow'], ['partners.gateways', 'allow']],
-  customer_prices: [['prices.customer', 'view']],
+  combo_customers: [['internet.customers', 'view']],
+  partners: [...Object.values(BULK_PERMS).map(bulkPair), ['partners.list', 'view'], ['partners.wallet_credit', 'allow'], ['partners.wallet_debit', 'allow'], ['partners.wallet_type', 'allow'], ['partners.plans', 'allow'], ['partners.branches', 'allow'], ['partners.kyc', 'allow'], ['pg.assign', 'view'], ['partners.operator_create', 'allow'], ['partners.review', 'allow']],
+  transactions: [['wallet.view', 'allow']],
+  plan_margins: [['packages.internet', 'view'], ['packages.iptv', 'view'], ['packages.ott', 'view'], ['packages.combo', 'view']],
+  packages_internet: [['packages.internet', 'view']],
+  packages_iptv: [['packages.iptv', 'view']],
+  packages_ott: [['packages.ott', 'view']],
+  packages_combo: [['packages.combo', 'view']],
   inventory: [['inventory.devices', 'view'], ['inventory.inward', 'view'], ['inventory.catalog', 'view']],
   inventory_inward: [['inventory.inward', 'view']],
   inventory_devices: [['inventory.devices', 'view']],
@@ -67,17 +71,18 @@ const TAB_NEEDS = {
   backups: [['system.backups', 'view']],
   leads: [['support.leads', 'view']],
   nas: [['networking.nas', 'view']],
-  nms: [['nms.dashboard', 'allow'], ['nms.devices', 'view'], ['nms.onus', 'view'], ['nms.alerts', 'view'], ['nms.events', 'view'], ['nms.netwatch', 'view']],
+  nms: [['nms.dashboard', 'allow'], ['nms.devices', 'view'], ['nms.assign', 'allow'], ['nms.onus', 'view'], ['nms.alerts', 'view'], ['nms.events', 'view'], ['nms.netwatch', 'view']],
   ip_pools: [['networking.ip_pools', 'view']],
   dhcp_devices: [['networking.dhcp', 'view']],
   iptv_renewals: [['iptv.renewals', 'view']],
-  payu_payments: [['payments.online', 'view'], ['partners.provider_sync', 'view']],
+  payment_gateways: [['pg.accounts', 'view'], ['pg.assign', 'view']],
+  payu_payments: [['payments.razorpay', 'view'], ['payments.payu', 'view'], ['payments.hdfc', 'view'], ['partners.provider_sync', 'view']],
   staff: [['staff.users', 'view'], ['staff.roles', 'view']],
 };
 
 const isSuperRole = (user) => String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') === 'superadmin';
 // pages only the super admin (and its staff) may open
-const SUPER_ONLY_TABS = ['auth_logs'];
+const SUPER_ONLY_TABS = ['login_domains', 'auth_logs'];
 
 export const tabAllowed = (user, tab) => {
   if (SUPER_ONLY_TABS.includes(tab) && !isSuperRole(user)) return false;
@@ -87,7 +92,7 @@ export const tabAllowed = (user, tab) => {
   return need ? canAny(user, need) : false;
 };
 
-const TAB_ORDER = ['dashboard', 'customers', 'iptv_customers', 'ott_customers', 'partners', 'wallet', 'customer_prices', 'inventory', 'inventory_inward', 'inventory_devices', 'inventory_catalog', 'complaints', 'leads', 'nas', 'auth_logs', 'dhcp_devices', 'iptv_renewals', 'payu_payments', 'backups', 'staff', 'activity'];
+const TAB_ORDER = ['dashboard', 'customers', 'iptv_customers', 'ott_customers', 'combo_customers', 'partners', 'plan_margins', 'wallet', 'transactions', 'inventory', 'inventory_inward', 'inventory_devices', 'inventory_catalog', 'complaints', 'leads', 'nas', 'auth_logs', 'dhcp_devices', 'iptv_renewals', 'payu_payments', 'payment_gateways', 'backups', 'staff', 'activity'];
 
 /**
  * The Inventory page to open: the super admin (and super admin staff) gets Inward Stock,
@@ -98,6 +103,9 @@ export const inventoryHome = (user, isSuper) => {
   if (!isSuper) return 'inventory_devices';
   return ['inventory_inward', 'inventory_devices', 'inventory_catalog'].find((t) => tabAllowed(user, t)) || 'inventory_devices';
 };
+
+/** The first Packages page (internet / iptv / ott / combo) this login may open. */
+export const packagesHome = (user) => ['packages_internet', 'packages_iptv', 'packages_ott', 'packages_combo'].find((t) => tabAllowed(user, t)) || 'packages_internet';
 
 /** Where a staff member lands (null = nothing allowed). */
 export const firstAllowedTab = (user) => TAB_ORDER.find((t) => tabAllowed(user, t)) || null;
