@@ -9,7 +9,7 @@ import {
   useWindowDimensions,
   ScrollView,
 } from 'react-native';
-import { Feather } from '@expo/vector-icons';
+import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { OneBssApi, setApiConfig } from '../services/oneBssApi';
 import { toast } from '../components/toast/toast';
@@ -111,8 +111,8 @@ export const LoginScreen = ({ onLoginSuccess }) => {
   return (
     <View style={styles.container}>
       <DottedWavesBackground
-        colors={['#cbd5e1', '#10b981']}
-        backgroundColor="#ffffff"
+        colors={['#0f766e', '#38bdf8']}
+        backgroundColor="#060b16"
         pattern="noise"
         spacing={20}
         size={4}
@@ -145,6 +145,9 @@ export const LoginScreen = ({ onLoginSuccess }) => {
           <View style={[styles.loginCardInner, isMobile && styles.loginCardMobile]}>
             {/* Brand Header */}
             <View style={styles.brandHeader}>
+              <View style={styles.logoBadge}>
+                <MaterialCommunityIcons name="shield-check" size={32} color={COLORS.primary} />
+              </View>
               <Text style={styles.brandTitle}>OneBSS Platform</Text>
               <Text style={styles.brandSubtitle}>Login in to your business operations in one panel</Text>
             </View>
@@ -225,7 +228,7 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     position: 'relative',
-    backgroundColor: '#ffffff',
+    backgroundColor: '#060b16',
   },
   scrollView: {
     flex: 1,
@@ -257,6 +260,17 @@ const styles = StyleSheet.create({
   brandHeader: {
     alignItems: 'center',
     marginBottom: 24,
+  },
+  logoBadge: {
+    width: 56,
+    height: 56,
+    borderRadius: 14,
+    backgroundColor: 'rgba(16, 185, 129, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.25)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 12,
   },
   brandTitle: {
     fontSize: 22,
