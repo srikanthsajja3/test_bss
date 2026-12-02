@@ -8,11 +8,14 @@ import {
   ActivityIndicator,
   useWindowDimensions,
   ScrollView,
+  Image,
 } from 'react-native';
-import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
+import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { OneBssApi, setApiConfig } from '../services/oneBssApi';
 import { toast } from '../components/toast/toast';
+import { DottedWavesBackground } from '../components/login/DottedWavesBackground';
+import { BorderGlow } from '../components/login/BorderGlow';
 
 export const LoginScreen = ({ onLoginSuccess }) => {
   const { width } = useWindowDimensions();
@@ -107,102 +110,134 @@ export const LoginScreen = ({ onLoginSuccess }) => {
   };
 
   return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={styles.scrollContent}
-      keyboardShouldPersistTaps="handled"
-    >
-      <View style={[styles.loginCard, isMobile && styles.loginCardMobile]}>
-        {/* Brand Header */}
-        <View style={styles.brandHeader}>
-          <View style={styles.logoBadge}>
-            <MaterialCommunityIcons name="shield-check" size={32} color={COLORS.primary} />
-          </View>
-          <Text style={styles.brandTitle}>OneBSS Platform</Text>
-          <Text style={styles.brandSubtitle}>Sign in to your telecom operations account</Text>
-        </View>
+    <View style={styles.container}>
+      <DottedWavesBackground
+        colors={['#0f766e', '#38bdf8']}
+        backgroundColor="#060b16"
+        pattern="noise"
+        spacing={20}
+        size={4}
+        jump={3}
+        speed={0.25}
+        frequency={0.08}
+        turbulence={0.25}
+        drift={0.06}
+        direction={30}
+        shrink={0.92}
+      />
+      <ScrollView
+        style={styles.scrollView}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        <BorderGlow
+          backgroundColor="#0f172a"
+          borderRadius={20}
+          glowColor="160 84 60"
+          glowRadius={40}
+          glowIntensity={1.1}
+          coneSpread={25}
+          animated={true}
+          colors={['#10b981', '#38bdf8', '#818cf8']}
+          fillOpacity={0.45}
+          style={{ width: '100%', maxWidth: 410 }}
+          fallbackStyle={[styles.loginCardFallback, isMobile && styles.loginCardMobile]}
+        >
+          <View style={[styles.loginCardInner, isMobile && styles.loginCardMobile]}>
+            {/* Brand Header */}
+            <View style={styles.brandHeader}>
+              <View style={styles.logoBadge}>
+                <Image
+                  source={require('../../assets/polfibernet-logo.png')}
+                  style={styles.logoImage}
+                  resizeMode="contain"
+                />
+              </View>
+              <Text style={styles.brandTitle}>OneBSS Platform</Text>
+              <Text style={styles.brandSubtitle}>Sign in to your telecom operations account</Text>
+            </View>
 
-        {errorMsg ? (
-          <View style={styles.errorBox}>
-            <Feather name="info" size={14} color={COLORS.accentRose} />
-            <Text style={styles.errorText}>{errorMsg}</Text>
-          </View>
-        ) : null}
+            {errorMsg ? (
+              <View style={styles.errorBox}>
+                <Feather name="info" size={14} color={COLORS.accentRose} />
+                <Text style={styles.errorText}>{errorMsg}</Text>
+              </View>
+            ) : null}
 
-        {/* Username Field */}
-        <View style={styles.formGroup}>
-          <Text style={styles.fieldLabel}>USERNAME</Text>
-          <View style={styles.inputWrapper}>
-            <Feather name="user" size={15} color={COLORS.textDim} />
-            <TextInput
-              style={styles.input}
-              value={username}
-              onChangeText={setUsername}
-              placeholder="Enter username"
-              placeholderTextColor={COLORS.textDim}
-              autoCapitalize="none"
-              autoComplete="username"
-              returnKeyType="next"
-              blurOnSubmit={false}
-              onSubmitEditing={() => passwordRef.current && passwordRef.current.focus()}
-            />
-          </View>
-        </View>
+            {/* Username Field */}
+            <View style={styles.formGroup}>
+              <Text style={styles.fieldLabel}>USERNAME</Text>
+              <View style={styles.inputWrapper}>
+                <Feather name="user" size={15} color="#64748b" />
+                <TextInput
+                  style={styles.input}
+                  value={username}
+                  onChangeText={setUsername}
+                  placeholder="Enter username"
+                  placeholderTextColor="#64748b"
+                  autoCapitalize="none"
+                  autoComplete="username"
+                  returnKeyType="next"
+                  blurOnSubmit={false}
+                  onSubmitEditing={() => passwordRef.current && passwordRef.current.focus()}
+                />
+              </View>
+            </View>
 
-        {/* Password Field */}
-        <View style={styles.formGroup}>
-          <Text style={styles.fieldLabel}>PASSWORD</Text>
-          <View style={styles.inputWrapper}>
-            <Feather name="lock" size={15} color={COLORS.textDim} />
-            <TextInput
-              ref={passwordRef}
-              style={styles.input}
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry={!showPassword}
-              placeholder="Enter password"
-              placeholderTextColor={COLORS.textDim}
-              autoComplete="current-password"
-              returnKeyType="go"
-              onSubmitEditing={handleLogin}
-            />
-            <TouchableOpacity onPress={() => setShowPassword((prev) => !prev)}>
-              <Feather name={showPassword ? 'eye-off' : 'eye'} size={15} color={COLORS.textDim} />
+            {/* Password Field */}
+            <View style={styles.formGroup}>
+              <Text style={styles.fieldLabel}>PASSWORD</Text>
+              <View style={styles.inputWrapper}>
+                <Feather name="lock" size={15} color="#64748b" />
+                <TextInput
+                  ref={passwordRef}
+                  style={styles.input}
+                  value={password}
+                  onChangeText={setPassword}
+                  secureTextEntry={!showPassword}
+                  placeholder="Enter password"
+                  placeholderTextColor="#64748b"
+                  autoComplete="current-password"
+                  returnKeyType="go"
+                  onSubmitEditing={handleLogin}
+                />
+                <TouchableOpacity onPress={() => setShowPassword((prev) => !prev)}>
+                  <Feather name={showPassword ? 'eye-off' : 'eye'} size={15} color="#64748b" />
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Submit Button */}
+            <TouchableOpacity
+              style={[styles.submitBtn, loading && styles.submitBtnDisabled]}
+              onPress={handleLogin}
+              disabled={loading}
+            >
+              {loading ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <>
+                  <Feather name="log-in" size={16} color="#ffffff" />
+                  <Text style={styles.submitBtnText}>Sign In</Text>
+                </>
+              )}
             </TouchableOpacity>
           </View>
-        </View>
-
-        {/* Submit Button */}
-        <TouchableOpacity
-          style={[styles.submitBtn, loading && styles.submitBtnDisabled]}
-          onPress={handleLogin}
-          disabled={loading}
-        >
-          {loading ? (
-            <ActivityIndicator size="small" color="#ffffff" />
-          ) : (
-            <>
-              <Feather name="log-in" size={16} color="#ffffff" />
-              <Text style={styles.submitBtnText}>Sign In</Text>
-            </>
-          )}
-        </TouchableOpacity>
-
-        {/* <View style={styles.footerNote}>
-          <Feather name="shield" size={12} color={COLORS.textMuted} />
-          <Text style={styles.footerNoteText}>
-            
-          </Text>
-        </View> */}
-      </View>
-    </ScrollView>
+        </BorderGlow>
+      </ScrollView>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0f172a',
+    position: 'relative',
+    backgroundColor: '#060b16',
+  },
+  scrollView: {
+    flex: 1,
+    zIndex: 1,
   },
   scrollContent: {
     flexGrow: 1,
@@ -210,41 +245,50 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: 20,
   },
-  loginCard: {
+  loginCardFallback: {
     width: '100%',
-    maxWidth: 400,
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    padding: 28,
-    boxShadow: '0 10px 30px rgba(0, 0, 0, 0.25)',
+    maxWidth: 410,
+    backgroundColor: '#0f172a',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.35)',
+    boxShadow: '0 10px 30px rgba(0, 0, 0, 0.45)',
     elevation: 10,
+  },
+  loginCardInner: {
+    width: '100%',
+    padding: 28,
   },
   loginCardMobile: {
     padding: 20,
-    borderRadius: 12,
   },
   brandHeader: {
     alignItems: 'center',
     marginBottom: 24,
   },
   logoBadge: {
-    width: 56,
-    height: 56,
+    backgroundColor: '#ffffff',
     borderRadius: 14,
-    backgroundColor: 'rgba(16, 185, 129, 0.1)',
+    paddingHorizontal: 18,
+    paddingVertical: 10,
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 10,
+    marginBottom: 14,
+    boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25)',
+  },
+  logoImage: {
+    width: 210,
+    height: 62,
   },
   brandTitle: {
     fontSize: 22,
     fontWeight: '800',
-    color: COLORS.textMain,
+    color: '#f8fafc',
     letterSpacing: 0.5,
   },
   brandSubtitle: {
     fontSize: 12,
-    color: COLORS.textMuted,
+    color: '#94a3b8',
     marginTop: 4,
     textAlign: 'center',
   },
@@ -252,16 +296,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(244, 63, 94, 0.1)',
+    backgroundColor: 'rgba(244, 63, 94, 0.14)',
     borderWidth: 1,
-    borderColor: 'rgba(244, 63, 94, 0.25)',
+    borderColor: 'rgba(244, 63, 94, 0.35)',
     padding: 10,
     borderRadius: 8,
     marginBottom: 14,
   },
   errorText: {
     fontSize: 12,
-    color: COLORS.accentRose,
+    color: '#fda4af',
     fontWeight: '600',
   },
   formGroup: {
@@ -271,24 +315,24 @@ const styles = StyleSheet.create({
   fieldLabel: {
     fontSize: 10,
     fontWeight: '800',
-    color: COLORS.textMuted,
-    letterSpacing: 0.5,
+    color: '#94a3b8',
+    letterSpacing: 0.6,
   },
   inputWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(248, 250, 252, 0.8)',
+    backgroundColor: 'rgba(30, 41, 59, 0.85)',
     borderWidth: 1,
-    borderColor: COLORS.glassBorder,
+    borderColor: '#334155',
     borderRadius: 10,
     paddingHorizontal: 12,
-    height: 42,
+    height: 44,
     gap: 8,
   },
   input: {
     flex: 1,
     fontSize: 13,
-    color: COLORS.textMain,
+    color: '#f8fafc',
     outlineStyle: 'none',
   },
   submitBtn: {
@@ -300,7 +344,7 @@ const styles = StyleSheet.create({
     height: 46,
     borderRadius: 10,
     marginTop: 6,
-    boxShadow: '0 4px 12px rgba(16, 185, 129, 0.25)',
+    boxShadow: '0 4px 16px rgba(16, 185, 129, 0.35)',
     elevation: 3,
   },
   submitBtnDisabled: {
@@ -320,6 +364,6 @@ const styles = StyleSheet.create({
   },
   footerNoteText: {
     fontSize: 11,
-    color: COLORS.textMuted,
+    color: '#94a3b8',
   },
 });
