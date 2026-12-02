@@ -8,7 +8,6 @@ import {
   ActivityIndicator,
   useWindowDimensions,
   ScrollView,
-  Image,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
@@ -112,8 +111,8 @@ export const LoginScreen = ({ onLoginSuccess }) => {
   return (
     <View style={styles.container}>
       <DottedWavesBackground
-        colors={['#0f766e', '#38bdf8']}
-        backgroundColor="#060b16"
+        colors={['#cbd5e1', '#10b981']}
+        backgroundColor="#ffffff"
         pattern="noise"
         spacing={20}
         size={4}
@@ -131,30 +130,23 @@ export const LoginScreen = ({ onLoginSuccess }) => {
         keyboardShouldPersistTaps="handled"
       >
         <BorderGlow
-          backgroundColor="#0f172a"
+          backgroundColor="#ffffff"
           borderRadius={20}
-          glowColor="160 84 60"
+          glowColor="160 84 45"
           glowRadius={40}
-          glowIntensity={1.1}
+          glowIntensity={1.0}
           coneSpread={25}
           animated={true}
-          colors={['#10b981', '#38bdf8', '#818cf8']}
-          fillOpacity={0.45}
+          colors={['#10b981', '#0ea5e9', '#6366f1']}
+          fillOpacity={0.35}
           style={{ width: '100%', maxWidth: 410 }}
           fallbackStyle={[styles.loginCardFallback, isMobile && styles.loginCardMobile]}
         >
           <View style={[styles.loginCardInner, isMobile && styles.loginCardMobile]}>
             {/* Brand Header */}
             <View style={styles.brandHeader}>
-              <View style={styles.logoBadge}>
-                <Image
-                  source={require('../../assets/polfibernet-logo.png')}
-                  style={styles.logoImage}
-                  resizeMode="contain"
-                />
-              </View>
               <Text style={styles.brandTitle}>OneBSS Platform</Text>
-              <Text style={styles.brandSubtitle}>Sign in to your telecom operations account</Text>
+              <Text style={styles.brandSubtitle}>Login in to your business operations in one panel</Text>
             </View>
 
             {errorMsg ? (
@@ -168,7 +160,7 @@ export const LoginScreen = ({ onLoginSuccess }) => {
             <View style={styles.formGroup}>
               <Text style={styles.fieldLabel}>USERNAME</Text>
               <View style={styles.inputWrapper}>
-                <Feather name="user" size={15} color="#64748b" />
+                <Feather name="user" size={15} color="#475569" />
                 <TextInput
                   style={styles.input}
                   value={username}
@@ -188,7 +180,7 @@ export const LoginScreen = ({ onLoginSuccess }) => {
             <View style={styles.formGroup}>
               <Text style={styles.fieldLabel}>PASSWORD</Text>
               <View style={styles.inputWrapper}>
-                <Feather name="lock" size={15} color="#64748b" />
+                <Feather name="lock" size={15} color="#475569" />
                 <TextInput
                   ref={passwordRef}
                   style={styles.input}
@@ -202,7 +194,7 @@ export const LoginScreen = ({ onLoginSuccess }) => {
                   onSubmitEditing={handleLogin}
                 />
                 <TouchableOpacity onPress={() => setShowPassword((prev) => !prev)}>
-                  <Feather name={showPassword ? 'eye-off' : 'eye'} size={15} color="#64748b" />
+                  <Feather name={showPassword ? 'eye-off' : 'eye'} size={15} color="#475569" />
                 </TouchableOpacity>
               </View>
             </View>
@@ -233,7 +225,7 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     position: 'relative',
-    backgroundColor: '#060b16',
+    backgroundColor: '#ffffff',
   },
   scrollView: {
     flex: 1,
@@ -248,11 +240,11 @@ const styles = StyleSheet.create({
   loginCardFallback: {
     width: '100%',
     maxWidth: 410,
-    backgroundColor: '#0f172a',
+    backgroundColor: '#ffffff',
     borderRadius: 20,
     borderWidth: 1,
-    borderColor: 'rgba(16, 185, 129, 0.35)',
-    boxShadow: '0 10px 30px rgba(0, 0, 0, 0.45)',
+    borderColor: '#e2e8f0',
+    boxShadow: '0 10px 30px rgba(15, 23, 42, 0.12)',
     elevation: 10,
   },
   loginCardInner: {
@@ -266,46 +258,32 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 24,
   },
-  logoBadge: {
-    backgroundColor: '#ffffff',
-    borderRadius: 14,
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 14,
-    boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25)',
-  },
-  logoImage: {
-    width: 210,
-    height: 62,
-  },
   brandTitle: {
     fontSize: 22,
     fontWeight: '800',
-    color: '#f8fafc',
+    color: '#000000',
     letterSpacing: 0.5,
   },
   brandSubtitle: {
     fontSize: 12,
-    color: '#94a3b8',
-    marginTop: 4,
+    color: '#1e293b',
+    marginTop: 6,
     textAlign: 'center',
   },
   errorBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(244, 63, 94, 0.14)',
+    backgroundColor: 'rgba(244, 63, 94, 0.1)',
     borderWidth: 1,
-    borderColor: 'rgba(244, 63, 94, 0.35)',
+    borderColor: 'rgba(244, 63, 94, 0.25)',
     padding: 10,
     borderRadius: 8,
     marginBottom: 14,
   },
   errorText: {
     fontSize: 12,
-    color: '#fda4af',
+    color: '#e11d48',
     fontWeight: '600',
   },
   formGroup: {
@@ -315,15 +293,15 @@ const styles = StyleSheet.create({
   fieldLabel: {
     fontSize: 10,
     fontWeight: '800',
-    color: '#94a3b8',
+    color: '#000000',
     letterSpacing: 0.6,
   },
   inputWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(30, 41, 59, 0.85)',
+    backgroundColor: '#f8fafc',
     borderWidth: 1,
-    borderColor: '#334155',
+    borderColor: '#cbd5e1',
     borderRadius: 10,
     paddingHorizontal: 12,
     height: 44,
@@ -332,7 +310,7 @@ const styles = StyleSheet.create({
   input: {
     flex: 1,
     fontSize: 13,
-    color: '#f8fafc',
+    color: '#000000',
     outlineStyle: 'none',
   },
   submitBtn: {
@@ -344,7 +322,7 @@ const styles = StyleSheet.create({
     height: 46,
     borderRadius: 10,
     marginTop: 6,
-    boxShadow: '0 4px 16px rgba(16, 185, 129, 0.35)',
+    boxShadow: '0 4px 14px rgba(16, 185, 129, 0.25)',
     elevation: 3,
   },
   submitBtnDisabled: {
@@ -364,6 +342,6 @@ const styles = StyleSheet.create({
   },
   footerNoteText: {
     fontSize: 11,
-    color: '#94a3b8',
+    color: '#334155',
   },
 });
