@@ -13,6 +13,8 @@ import { PartnerScreen } from './src/screens/PartnerScreen';
 import { CustomerScreen } from './src/screens/CustomerScreen';
 import { OttSubscribersScreen } from './src/screens/OttSubscribersScreen';
 import { ComboSubscribersScreen } from './src/screens/ComboSubscribersScreen';
+import { InternetRenewalsScreen } from './src/screens/InternetRenewalsScreen';
+import { OperatorUsageScreen } from './src/screens/OperatorUsageScreen';
 import { InventoryScreen } from './src/screens/InventoryScreen';
 import { DhcpDevicesScreen } from './src/screens/DhcpDevicesScreen';
 import { IptvRenewalsScreen } from './src/screens/IptvRenewalsScreen';
@@ -99,7 +101,7 @@ class ErrorBoundary extends React.Component {
 const VALID_TABS = [
   'dashboard', 'partners', 'customers', 'iptv_customers', 'ott_customers', 'combo_customers',
   'inventory', 'inventory_devices', 'inventory_inward',
-  'inventory_catalog', 'dhcp_devices', 'iptv_renewals', 'payu_payments',
+  'inventory_catalog', 'dhcp_devices', 'iptv_renewals', 'internet_renewals', 'operator_usage', 'payu_payments',
   'wallet', 'nas', 'ip_pools', 'nms', 'auth_logs', 'complaints', 'leads',
   'backups', 'login_domains', 'staff', 'activity', 'plan_margins',
   'packages_internet', 'packages_iptv', 'packages_ott', 'packages_combo', 'payment_gateways',
@@ -613,6 +615,13 @@ function MainApp() {
           return <DashboardScreen user={user} refreshSignal={globalRefreshKey} dataSignal={dataVersion} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
         }
         return <DhcpDevicesScreen user={user} refreshSignal={globalRefreshKey} />;
+      case 'internet_renewals':
+        return <InternetRenewalsScreen refreshSignal={globalRefreshKey} />;
+      case 'operator_usage':
+        if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') === 'operator') {
+          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} dataSignal={dataVersion} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
+        }
+        return <OperatorUsageScreen user={user} refreshSignal={globalRefreshKey} />;
       case 'iptv_renewals':
         // super admin only (the API answers 403 to everyone else)
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') {
@@ -722,6 +731,10 @@ function MainApp() {
         return { title: 'Inventory', subtitle: 'ONU stock, vendors and models' };
       case 'dhcp_devices':
         return { title: 'DHCP Devices' };
+      case 'internet_renewals':
+        return { title: 'Internet Auto-Renewals', subtitle: 'Packages booked for the expiry — RADIUS renews them at that moment' };
+      case 'operator_usage':
+        return { title: 'Operator Usage', subtitle: 'Onboarded operators — logins, recharges and wallet' };
       case 'iptv_renewals':
         return { title: 'IPTV Auto-Renewals' };
       case 'payu_payments':

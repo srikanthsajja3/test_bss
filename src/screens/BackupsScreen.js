@@ -9,7 +9,7 @@ import { Note } from '../components/internet/shared';
 
 /**
  * Backups (super admin): Google Drive connection, KYC / DB backup upload queue, database backups.
- * Server side: gdrive/gdrive_admin.php · cron/gdrive_sync.php (every 5 min) · cron/db_backup.php (daily).
+ * Server side: gdrive/gdrive_admin.php · cron/gdrive_sync.php (every 5 min) · cron/db_backup.php (every hour).
  * Google returns here after "Connect" as #backups?drive=connected|error&msg=…
  */
 const ACCENT = '#0f766e';
@@ -215,7 +215,7 @@ export const BackupsScreen = ({ user, refreshSignal }) => {
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={s.td} numberOfLines={1}>{b.file_name || (b.status === 'requested' ? 'Requested — runs within 5 minutes' : b.status === 'running' ? 'Running…' : 'Backup')}</Text>
                   <Text style={s.sub} numberOfLines={2}>
-                    {fmtTime(b.finished_at || b.created_at)} · {b.requested_by === 'cron' ? 'daily' : `by ${b.requested_by || '—'}`}
+                    {fmtTime(b.finished_at || b.created_at)} · {b.requested_by === 'cron' ? 'hourly' : `by ${b.requested_by || '—'}`}
                     {b.size ? ` · ${fmtSize(b.size)}` : ''}{drive ? ` · ${drive}` : ''}{b.local_deleted_at ? ' · removed from server (old)' : ''}
                     {b.error ? ` · ${b.error}` : ''}{b.drive_error && b.drive_status !== 'done' ? ` · ${b.drive_error}` : ''}
                   </Text>

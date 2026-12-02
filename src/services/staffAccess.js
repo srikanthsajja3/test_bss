@@ -75,6 +75,8 @@ const TAB_NEEDS = {
   ip_pools: [['networking.ip_pools', 'view']],
   dhcp_devices: [['networking.dhcp', 'view']],
   iptv_renewals: [['iptv.renewals', 'view']],
+  internet_renewals: [['internet.customers', 'view']],
+  operator_usage: [['partners.list', 'view']],
   payment_gateways: [['pg.accounts', 'view'], ['pg.assign', 'view']],
   payu_payments: [['payments.razorpay', 'view'], ['payments.payu', 'view'], ['payments.hdfc', 'view'], ['partners.provider_sync', 'view']],
   staff: [['staff.users', 'view'], ['staff.roles', 'view']],
@@ -92,7 +94,7 @@ export const tabAllowed = (user, tab) => {
   return need ? canAny(user, need) : false;
 };
 
-const TAB_ORDER = ['dashboard', 'customers', 'iptv_customers', 'ott_customers', 'combo_customers', 'partners', 'plan_margins', 'wallet', 'transactions', 'inventory', 'inventory_inward', 'inventory_devices', 'inventory_catalog', 'complaints', 'leads', 'nas', 'auth_logs', 'dhcp_devices', 'iptv_renewals', 'payu_payments', 'payment_gateways', 'backups', 'staff', 'activity'];
+const TAB_ORDER = ['dashboard', 'customers', 'iptv_customers', 'ott_customers', 'combo_customers', 'partners', 'plan_margins', 'wallet', 'transactions', 'inventory', 'inventory_inward', 'inventory_devices', 'inventory_catalog', 'complaints', 'leads', 'nas', 'auth_logs', 'dhcp_devices', 'internet_renewals', 'iptv_renewals', 'operator_usage', 'payu_payments', 'payment_gateways', 'backups', 'staff', 'activity'];
 
 /**
  * The Inventory page to open: the super admin (and super admin staff) gets Inward Stock,

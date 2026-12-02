@@ -41,6 +41,8 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
         { id: 'customers', label: 'Subscribers', icon: 'users' },
         // the packages given to the operator and what it pays (read-only)
         { id: 'packages', label: 'Packages', icon: 'package' },
+        // internet packages booked for the expiry (Renewal with another package)
+        { id: 'internet_renewals', label: 'Internet Auto-Renewals', icon: 'calendar' },
         { id: 'inventory', label: 'Inventory', icon: 'box' },
         { id: 'wallet', label: 'Wallet', icon: 'credit-card' },
         { id: 'transactions', label: 'Transactions', icon: 'list' },
@@ -53,6 +55,8 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
         { id: 'dashboard', label: 'Dashboard', icon: 'grid' },
         { id: 'customers', label: 'Subscribers', icon: 'users' },
         { id: 'partners', label: 'Partners', icon: 'briefcase' },
+        // onboarded operators: do they use BSS (logins, recharges, wallet); below-RADIUS-price log
+        { id: 'operator_usage', label: 'Operator Usage', icon: 'activity' },
         { id: 'packages', label: 'Packages', icon: 'package' },
         // every wallet entry and recharge of this login and everyone below it
         { id: 'transactions', label: 'Transactions', icon: 'list' },
@@ -61,6 +65,7 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
         { id: 'leads', label: 'Leads', icon: 'user-plus' },
         { id: 'inventory', label: 'Inventory', icon: 'box' },
         ...(isSuper ? [{ id: 'dhcp_devices', label: 'DHCP-devices', icon: 'server' }] : []),
+        { id: 'internet_renewals', label: 'Internet Auto-Renewals', icon: 'calendar' },
         ...(isSuper ? [{ id: 'iptv_renewals', label: 'IPTV Auto-Renewals', icon: 'repeat' }] : []),
         ...(isSuper ? [{ id: 'payu_payments', label: 'Online Payments', icon: 'credit-card' }] : []),
         // gateway accounts: the super admin and Super Distributors (is_top in the login token)

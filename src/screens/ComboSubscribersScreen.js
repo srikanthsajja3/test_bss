@@ -77,7 +77,7 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
   // the customer on the Internet page (their internet account opens)
   const open = (r) => {
     if (!r.cust_id || typeof window === 'undefined') return;
-    window.location.hash = `customers?sub_id=${encodeURIComponent(r.cust_id)}&open=int_${encodeURIComponent(r.internet_id)}`;
+    window.location.hash = `customers?sub_id=${encodeURIComponent(r.cust_id)}&open=int_${encodeURIComponent(r.internet_id)}&from=combo`;
   };
 
   const statusPill = (r) => {

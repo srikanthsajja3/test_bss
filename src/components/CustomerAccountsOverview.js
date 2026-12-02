@@ -244,11 +244,8 @@ const AccountCard = ({ account, onlinePlan, isMobile, onInternetRecharge, onChan
     } else if (isInternet) {
       // Recharge / Renewal lives on the internet account only: it offers Internet, the combos,
       // IPTV and OTT (the STB / OTT account bound to this internet account)
-      if (isAdvance && account.raw?.plan_in_bss === false) {
-        // running on a package not in our BSS: it can't be renewed (nothing is booked for the
-        // expiry any more) — Change plan moves it to one of the operator's plans now
-        primary = onChangePlan ? { label: 'Change plan', icon: 'trending-up', bg: '#0f766e', onPress: () => onChangePlan(account.raw) } : null;
-      } else
+      // (a running account on a package not in our BSS: Renewal books one of the operator's
+      // packages for the expiry; Change plan moves it now)
       primary = onInternetRecharge ? { label: isAdvance ? 'Renewal' : 'Recharge', icon: isAdvance ? 'fast-forward' : 'refresh-cw', bg: '#ea580c', onPress: () => onInternetRecharge(account.raw, isAdvance) } : null;
     } else {
       primary = null; // IPTV / OTT: recharged from their internet account

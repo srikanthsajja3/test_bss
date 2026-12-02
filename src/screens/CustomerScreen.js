@@ -1277,6 +1277,13 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     }
     const clientRef = newClientRef();
     const succeeded = (data) => {
+      if (data.booked) {
+        const amt = data.amount !== undefined ? ` ₹${Number(data.amount).toFixed(2)} debited.` : '';
+        toast.success(`Renewal done for ${label}.${amt} The new package starts when the current one ends.`, { autoClose: 9000 });
+        refreshAfterRecharge(kind, id);
+        try { window.dispatchEvent(new Event('onebss:wallet-changed')); } catch (e) {}
+        return true;
+      }
       const kindLabel = (data.renewal_type || type) === 'advance' ? 'Renewal' : 'Recharge';
       // the new expiry is saved here at once; RADIUS / Pioneer may take a few minutes to show it
       const expiryNote = data.new_expiry_date ? ` New expiry: ${formatApiDate(data.new_expiry_date)}. The provider may take a few minutes to show it.` : '';
@@ -2509,9 +2516,14 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     // Internet + IPTV sync starts automatically once the saved record is shown (see autoSyncedFor).
   };
 
-  // Opened from the OTT list (customers?sub_id=..&from=ott): Back returns to the OTT list
-  const cameFromOtt = () => typeof window !== 'undefined' && /[?&]from=ott(&|$)/.test(window.location.hash);
-  const ottParam = () => (cameFromOtt() ? ['from=ott'] : []);
+  // Opened from the OTT / Combo list (customers?sub_id=..&from=ott|combo): Back returns to that list
+  const cameFromList = () => {
+    if (typeof window === 'undefined') return null;
+    const m = /[?&]from=(ott|combo)(&|$)/.exec(window.location.hash);
+    return m ? m[1] : null;
+  };
+  const cameFromOtt = () => !!cameFromList();
+  const ottParam = () => (cameFromList() ? [`from=${cameFromList()}`] : []);
 
   // the details page was opened straight from the list (username / STB clicked there)
   const backGoesToList = () => typeof window !== 'undefined' && /[?&]back=list(&|$)/.test(window.location.hash);
@@ -2574,13 +2586,14 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
 
   // Account cards back -> subscriber list (or the OTT list it was opened from)
   const handleCloseCustomerOverview = () => {
-    const toOtt = cameFromOtt();
+    const fromList = cameFromList();
     setActiveAccountSel(null);
     setActiveCustomerId(null);
     if (typeof window !== 'undefined') {
-      if (toOtt) {
-        window.location.hash = 'ott_customers';
-        if (onSwitchMode) onSwitchMode('ott_customers');
+      if (fromList) {
+        const tab = fromList === 'combo' ? 'combo_customers' : 'ott_customers';
+        window.location.hash = tab;
+        if (onSwitchMode) onSwitchMode(tab);
         return;
       }
       window.location.hash = buildListHash();
@@ -2912,10 +2925,6 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                   <Feather name="shield" size={isMobile ? 12 : 14} color="#ffffff" />
                   <Text style={{ fontSize: isMobile ? 12 : 13, fontWeight: '700', color: '#ffffff' }}>Verify Aadhaar</Text>
                 </TouchableOpacity>
-              ) : currentInternetAccount && !currentInternetAccount.open_recharge && currentInternetAccount.plan_in_bss === false
-                && defaultRechargeType({ expiration: currentInternetAccount.expiration }) === 'advance' ? (
-                // running on a package not in our BSS: no Renewal (nothing is booked) — Change plan only
-                null
               ) : !(
                 // staff: an active account needs "Renewal", an expired / new one "Recharge"
                 currentInternetAccount?.open_recharge

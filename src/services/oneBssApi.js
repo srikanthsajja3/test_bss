@@ -874,6 +874,7 @@ export const OneBssApi = {
       ...(o.branch_code ? { branch_code: o.branch_code } : {}),
       ...(o.has_box === true || o.has_box === false ? { has_box: o.has_box } : {}),
       ...(o.has_box && o.stb ? { stb: String(o.stb).toUpperCase() } : {}),
+      ...(o.has_box === false && o.device_name ? { device_name: String(o.device_name).trim() } : {}),
       ...(o.iptv_id ? { iptv_id: toNum(o.iptv_id) } : {}),
     });
   },
@@ -1408,6 +1409,27 @@ export const OneBssApi = {
   getIptvRenewalTries: async ({ scheduleId, runId }) =>
     get(`/iptv_renewal_monitor.php?${scheduleId ? `schedule_id=${q(scheduleId)}` : `run_id=${q(runId)}`}`),
   iptvRenewalAction: async (action, id) => post('/iptv_renewal_monitor.php', { action, id }),
+  // Internet Auto-Renewals: packages booked for the expiry (internet_renewals.php)
+  getInternetRenewals: async (params = {}) => {
+    const qs = new URLSearchParams();
+    ['status', 'q', 'page', 'limit'].forEach((k) => { if (params[k] !== undefined && params[k] !== '') qs.set(k, params[k]); });
+    const s = qs.toString();
+    return get(`/internet_renewals.php${s ? `?${s}` : ''}`);
+  },
+  internetRenewalAction: async (action, id, extra = {}) => post('/internet_renewals.php', { action, id: toNum(id), ...extra }),
+  // Operator Usage (operator_usage.php) and recharges below the RADIUS price (price_alerts.php)
+  getOperatorUsage: async (params = {}) => {
+    const qs = new URLSearchParams();
+    ['partner_id', 'usage', 'q', 'page', 'limit'].forEach((k) => { if (params[k] !== undefined && params[k] !== '' && params[k] !== null) qs.set(k, params[k]); });
+    const s = qs.toString();
+    return get(`/operator_usage.php${s ? `?${s}` : ''}`);
+  },
+  getPriceAlerts: async (params = {}) => {
+    const qs = new URLSearchParams();
+    ['days', 'q', 'page', 'limit'].forEach((k) => { if (params[k] !== undefined && params[k] !== '') qs.set(k, params[k]); });
+    const s = qs.toString();
+    return get(`/price_alerts.php${s ? `?${s}` : ''}`);
+  },
 
   // ------------------------------------------------------------------
   // PayU wallet top-up (pg/). The server makes the order and the hash; the

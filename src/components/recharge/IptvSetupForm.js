@@ -13,7 +13,7 @@ import { ModalShell } from '../internet/shared';
  * Shown as a pop-up (ModalShell). Branch: a dropdown; one branch = picked by itself.
  *
  * Props: setup { ask_branch, branches, ask_box, stb_length, stb_error, message },
- *        internetId, busy, onSubmit({ branch_code, has_box, stb }), onCancel
+ *        internetId, busy, onSubmit({ branch_code, has_box, stb, device_name }), onCancel
  */
 export const IptvSetupForm = ({ setup, internetId, busy = false, onSubmit, onCancel }) => {
   const [open, setOpen] = useState(false); // branch dropdown
@@ -23,6 +23,7 @@ export const IptvSetupForm = ({ setup, internetId, busy = false, onSubmit, onCan
   const [branch, setBranch] = useState(branches.length === 1 ? branches[0].branch_code : '');
   const [hasBox, setHasBox] = useState(null);
   const [stb, setStb] = useState('');
+  const [tvName, setTvName] = useState(''); // no Pioneer box: the Android / Smart TV, optional
   const [check, setCheck] = useState(setup?.stb_error ? { state: 'no', message: setup.stb_error } : null);
   const seq = useRef(0);
 
@@ -56,7 +57,7 @@ export const IptvSetupForm = ({ setup, internetId, busy = false, onSubmit, onCan
 
   const submit = () => {
     if (!ready) return;
-    onSubmit && onSubmit({ branch_code: askBranch ? branch : '', has_box: hasBox, stb: hasBox ? stb : '' });
+    onSubmit && onSubmit({ branch_code: askBranch ? branch : '', has_box: hasBox, stb: hasBox ? stb : '', device_name: hasBox === false ? tvName.trim() : '' });
   };
 
   return (
@@ -100,14 +101,21 @@ export const IptvSetupForm = ({ setup, internetId, busy = false, onSubmit, onCan
         </>
       ) : null}
 
-      <Text style={s.label}>DOES THE CUSTOMER HAVE AN IPTV BOX?</Text>
-      <View style={s.chips}>
-        {[[true, 'Yes, has a box'], [false, 'No box yet']].map(([v, t]) => {
+      <View style={s.qRow}>
+        <Text style={[s.label, s.qLabel]}>DOES THE CUSTOMER HAVE A</Text>
+        <View style={s.pioneerPill}><Text style={s.pioneerText}>PIONEER IPTV BOX</Text></View>
+        <Text style={[s.label, s.qLabel]}>?</Text>
+      </View>
+      <View style={s.boxRow}>
+        {[[true, 'Yes', 'Pioneer box', 'hard-drive'], [false, 'No', 'Android / Smart TV', 'monitor']].map(([v, title, sub, icon]) => {
           const on = hasBox === v;
           return (
-            <TouchableOpacity key={String(v)} style={[s.chip, on && s.chipOn]} onPress={() => setHasBox(v)}>
-              <Feather name={v ? 'check-circle' : 'x-circle'} size={12} color={on ? '#ffffff' : '#7c3aed'} />
-              <Text style={[s.chipText, on && s.chipTextOn]}>{t}</Text>
+            <TouchableOpacity key={String(v)} style={[s.boxBtn, on && s.chipOn]} onPress={() => setHasBox(v)} activeOpacity={0.8}>
+              <Feather name={icon} size={16} color={on ? '#ffffff' : '#7c3aed'} />
+              <View style={{ flexShrink: 1 }}>
+                <Text style={[s.boxTitle, on && s.chipTextOn]}>{title}</Text>
+                <Text style={[s.boxSub, on && { color: '#ede9fe' }]} numberOfLines={1}>{sub}</Text>
+              </View>
             </TouchableOpacity>
           );
         })}
@@ -140,7 +148,18 @@ export const IptvSetupForm = ({ setup, internetId, busy = false, onSubmit, onCan
           ) : null}
         </>
       ) : hasBox === false ? (
-        <Text style={s.muted}>The account is made without a box. The box takes the package when it first logs in.</Text>
+        <>
+          <Text style={s.label}>TV NAME <Text style={s.optional}>(optional)</Text></Text>
+          <View style={s.inputRow}>
+            <TextInput
+              value={tvName}
+              onChangeText={(t) => setTvName(String(t || '').slice(0, 60))}
+              placeholder="e.g. Hall TV, Bedroom Smart TV"
+              placeholderTextColor="#94a3b8"
+              style={[s.input, s.inputPlain]}
+            />
+          </View>
+        </>
       ) : null}
 
       <View style={s.actions}>
@@ -232,6 +251,18 @@ const s = StyleSheet.create({
   ok: { fontSize: 12, color: '#16a34a', fontWeight: '600' },
   bad: { fontSize: 12, color: '#dc2626', fontWeight: '600', flexShrink: 1 },
   warn: { fontSize: 12, color: '#b45309' },
+  qRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 14 },
+  qLabel: { marginTop: 0, marginBottom: 0 },
+  pioneerPill: { backgroundColor: '#ede9fe', borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2, borderWidth: 1, borderColor: '#c4b5fd' },
+  pioneerText: { fontSize: 11, fontWeight: '800', color: '#6d28d9', letterSpacing: 0.5 },
+  boxRow: { flexDirection: 'row', gap: 10, marginTop: 8 },
+  boxBtn: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: '#c4b5fd', backgroundColor: '#ffffff' },
+  boxTitle: { fontSize: 14, fontWeight: '800', color: '#4c1d95' },
+  boxSub: { fontSize: 11.5, color: '#6d28d9', marginTop: 1 },
+  optional: { color: '#94a3b8', fontWeight: '600', letterSpacing: 0 },
+  inputPlain: { fontFamily: undefined, letterSpacing: 0, fontWeight: '600', fontSize: 14 },
+  tvNote: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, padding: 10, borderRadius: 10, backgroundColor: '#f5f3ff', borderWidth: 1, borderColor: '#ddd6fe', marginTop: 8 },
+  tvNoteText: { flex: 1, fontSize: 12, color: '#4c1d95', lineHeight: 17 },
   actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 10 },
   btn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 10, paddingHorizontal: 16, borderRadius: 10, backgroundColor: '#7c3aed' },
   btnText: { color: '#ffffff', fontWeight: '700', fontSize: 13 },

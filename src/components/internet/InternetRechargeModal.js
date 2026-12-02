@@ -6,6 +6,20 @@ import { ModalShell, Btn, KV, Note, SearchSelect } from './shared';
 import { formatApiDate } from '../CustomerAccountsOverview';
 import { confirmDialog } from '../confirm/confirmDialog';
 
+// as the server (rlExpectedExpiry): from the later of now / the current expiry, + days, end of day
+const expectedExpiry = (current, days) => {
+  const now = new Date();
+  let base = now;
+  if (current) {
+    const b = new Date(String(current).replace(' ', 'T'));
+    if (!Number.isNaN(b.getTime()) && b > now) base = b;
+  }
+  const d = new Date(base.getTime());
+  d.setDate(d.getDate() + Math.max(1, Number(days) || 0));
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} 23:59:59`;
+};
+
 const money = (v) => {
   const n = Number(v);
   return v === null || v === undefined || v === '' || isNaN(n) ? '—' : `₹${n.toFixed(2)}`;
@@ -31,8 +45,9 @@ export const filterMappedPlans = (plans) =>
  *  account      raw internet_accounts[i] (internet_id, partner_id, package_id, subplan_id, username, expiration…)
  *  advance      true = Renewal (plan still running), false = Recharge
  *  onConfirm(packageId, subPlanId) -> Promise<boolean>   performs the recharge; true closes the modal
- *  onChangePlan(account)  Renewal of a running account on another package (or one not in our BSS):
- *               nothing is booked for the expiry any more — it moves with Change plan instead
+ *  onChangePlan(account)  optional: move a running account to another package NOW (Change plan).
+ *  Renewal of a running account with ANOTHER package (or its package is not in our BSS) is BOOKED:
+ *  paid now, it starts when the current package expires (RADIUS renews it at that moment).
  */
 export const InternetRechargeModal = ({ visible, inline = false, onClose, account, advance, onConfirm, renewalOnly = false, onChangePlan = null }) => {
   const [plans, setPlans] = useState([]);
@@ -62,13 +77,6 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
           return;
         }
         let mapped = filterMappedPlans(Array.isArray(body.data) ? body.data : body.data?.data);
-        if (advance && renewalOnly) {
-          // Renewal: the current package only (another plan = Change plan)
-          const cp = mapped.find((p) => String(p.plan_id) === String(account.package_id));
-          const cs = cp?.subplans.find((sp) => String(sp.sub_plan_id) === String(account.subplan_id));
-          // current package not in the plan list: it can't be renewed — Change plan moves it now
-          if (cp && cs) mapped = [{ ...cp, subplans: [cs] }];
-        }
         setPlans(mapped);
         if (mapped.length === 0) return;
 
@@ -78,9 +86,6 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
         if (curPlan && curSub) {
           setPlanId(curPlan.plan_id);
           setSubPlanId(curSub.sub_plan_id);
-        } else if (advance) {
-          // current package not in the plan list: Change plan (nothing is booked any more)
-          setCurrentNotMapped(true);
         } else {
           setCurrentNotMapped(true);
           const p = curPlan || mapped[0];
@@ -113,11 +118,13 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
   const confirm = async () => {
     if (!selectedPlan || !selectedSub || submitting) return;
     const ok0 = await confirmDialog({
-      title: advance && !isChange ? 'Renew this internet account?' : 'Recharge this internet account?',
-      description: 'The amount is debited from the wallet as soon as you continue.',
+      title: booking ? 'Renew with this package?' : advance && !isChange ? 'Renew this internet account?' : 'Recharge this internet account?',
+      description: booking
+        ? `The amount is debited now. The new package starts when the current one ends (${formatApiDate(account.expiration)}).`
+        : 'The amount is debited from the wallet as soon as you continue.',
       lines: [['Account', account.username || `Internet #${account.internet_id}`], ['Plan', `${selectedPlan.plan_name} · ${selectedSub.sub_plan_name}`],
               ['Amount', money(selectedSub.mapped_price ?? selectedSub.base_price)]],
-      confirmLabel: advance && !isChange ? 'Yes, renew' : 'Yes, recharge',
+      confirmLabel: booking ? 'Yes, renew' : advance && !isChange ? 'Yes, renew' : 'Yes, recharge',
     });
     if (!ok0) return;
     setSubmitting(true);
@@ -130,8 +137,8 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
   };
 
   if (!account) return null;
-  // a running account can only renew its own package; another one (or a package not in our BSS) = Change plan
-  const needsChange = !!advance && (currentNotMapped || !!isChange);
+  // a running account with another package (or its package is not in our BSS): booked for the expiry
+  const booking = !!advance && (currentNotMapped || !!isChange);
   const title = advance ? 'Renewal' : 'Recharge';
   const currentPlanText = [account.package_name || (account.package_id ? `Package #${account.package_id}` : ''), account.subplan_name || (account.subplan_id ? `Sub plan #${account.subplan_id}` : '')].filter(Boolean).join(' · ');
 
@@ -148,11 +155,11 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
         <>
           <Btn label="Cancel" kind="ghost" onPress={onClose} disabled={submitting} />
           <Btn
-            label={advance ? 'Confirm Renewal' : 'Confirm Recharge'}
+            label={booking ? 'Confirm Renewal' : advance ? 'Confirm Renewal' : 'Confirm Recharge'}
             kind="orange"
             onPress={confirm}
             loading={submitting}
-            disabled={!selectedSub || loading || needsChange}
+            disabled={!selectedSub || loading}
           />
         </>
       }
@@ -173,20 +180,11 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
         <Note text="No internet plans are mapped to this operator yet. Ask your admin to map plans before recharging." />
       ) : (
         <>
-          {needsChange ? (
-            <View style={styles.changeBox}>
-              <Text style={styles.changeText}>
-                {currentNotMapped
-                  ? `The current package is not in this operator's plan list, so it can't be renewed. Use Change plan to move the account to one of your plans now (active till ${formatApiDate(account.expiration)}).`
-                  : `This account is active till ${formatApiDate(account.expiration)}. Renewal keeps the current package — use Change plan to move it to another plan now.`}
-              </Text>
-              {onChangePlan ? <Btn label="Change plan" icon="repeat" kind="orange" onPress={() => onChangePlan(account)} disabled={submitting} /> : null}
-            </View>
-          ) : currentNotMapped ? (
+          {!booking && currentNotMapped ? (
             <Note tone="info" text="The account's current plan is not mapped for this operator, so another plan has been pre-selected. Please confirm the package and sub plan." />
           ) : null}
 
-          {advance && currentNotMapped ? null : (<>
+          {(<>
           <Text style={styles.sectionLabel}>PACKAGE ({plans.length})</Text>
           <SearchSelect
             value={planId}
@@ -232,7 +230,9 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
           {selectedSub ? (
             <View style={[styles.summary, { marginTop: 16 }]}>
               <KV label={advance && !isChange ? 'Renewing' : 'New plan'} value={`${selectedPlan.plan_name} · ${selectedSub.sub_plan_name}`} bold />
+              {booking ? <KV label="Starts" value={formatApiDate(account.expiration)} /> : null}
               <KV label="Validity" value={`${selectedSub.plan_validity} days`} />
+              <KV label="Expected expiry" value={formatApiDate(expectedExpiry(advance ? account.expiration : null, selectedSub.plan_validity))} bold />
               <KV label="Price" value={money(selectedSub.mapped_price ?? selectedSub.base_price)} bold />
 
             </View>

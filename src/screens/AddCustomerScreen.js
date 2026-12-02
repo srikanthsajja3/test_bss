@@ -850,6 +850,7 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
   const [signupCheck, setSignupCheck] = useState({ status: 'idle' }); // idle | checking | done | error
   const [tvBranch, setTvBranch] = useState('');
   const [tvHasBox, setTvHasBox] = useState(null);
+  const [tvName, setTvName] = useState(''); // no Pioneer box: Android / Smart TV name (optional)
   const [tvStb, setTvStb] = useState('');
   const [stbCheck, setStbCheck] = useState({ status: 'idle', message: '' });
   useEffect(() => {
@@ -1350,7 +1351,7 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
   // FINAL VALIDATION + SUBMIT
   // =========================================================
   const validate = () => {
-    if (!manualMode && !(verification?.cust_id || verification?.verification_id)) {
+    if (!manualMode && !(verification?.cust_id || verification?.verification_id || verification?.pending_id)) {
       toast.error('Please verify Aadhaar first');
       return false;
     }
@@ -1443,6 +1444,9 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
         : await OneBssApi.addInternetCustomer({
             ...common,
             verification_id: verification.verification_id ?? verification.cust_id,
+            // a NEW customer: the Aadhaar verification waits on the server and becomes the
+            // customer record only now, when the account is saved
+            ...(mode !== 'link' && !verification?.cust_id && verification?.pending_id ? { pending_id: verification.pending_id } : {}),
           });
 
       if (!mountedRef.current) return;
@@ -1462,7 +1466,7 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
         const internetId = res.data?.internet_account_id;
         const custId = res.data?.user_id;
         if (needIptv && internetId) {
-          const r = await OneBssApi.createPendingIptv(internetId, { branch_code: tvBranch, has_box: tvHasBox, stb: tvHasBox ? tvStb : '' });
+          const r = await OneBssApi.createPendingIptv(internetId, { branch_code: tvBranch, has_box: tvHasBox, stb: tvHasBox ? tvStb : '', device_name: tvHasBox === false ? tvName.trim() : '' });
           if (r?.ok && r.data?.success !== false) toast.success('IPTV account created');
           else toast.error(`IPTV account not created: ${errMsg(r, 'try again from the customer\'s Recharge')}`, { autoClose: 12000 });
         }
@@ -1638,11 +1642,15 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
         )}
         {field(
           <>
-            <Label>HAS AN IPTV BOX?</Label>
-            <View style={styles.modeRow}>
-              {[[true, 'Yes'], [false, 'No']].map(([v, l]) => (
-                <TouchableOpacity key={l} disabled={locked} onPress={() => { setTvHasBox(v); if (!v) setTvStb(''); }} style={[styles.modeBtn, tvHasBox === v && styles.modeBtnOn]}>
-                  <Text style={[styles.modeText, tvHasBox === v && { color: '#fff' }]}>{l}</Text>
+            <Label>HAS A <Text style={{ color: '#6d28d9', backgroundColor: '#ede9fe' }}>PIONEER IPTV BOX</Text>?</Label>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              {[[true, 'Yes', 'Pioneer box'], [false, 'No', 'Android / Smart TV']].map(([v, l, sub]) => (
+                <TouchableOpacity key={l} disabled={locked} onPress={() => { setTvHasBox(v); if (!v) setTvStb(''); }}
+                  style={[styles.modeBtn, { flex: 1, minWidth: 0, height: undefined, paddingVertical: 8, justifyContent: 'center' }, tvHasBox === v && styles.modeBtnOn]}>
+                  <View style={{ alignItems: 'center', flexShrink: 1 }}>
+                    <Text style={[styles.modeText, tvHasBox === v && { color: '#fff' }]}>{l}</Text>
+                    <Text style={{ fontSize: 11, color: tvHasBox === v ? '#e2e8f0' : '#64748b' }} numberOfLines={1}>{sub}</Text>
+                  </View>
                 </TouchableOpacity>
               ))}
             </View>
@@ -1661,6 +1669,16 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
               error={stbCheck.status === 'bad'}
             />
             {stbLine}
+          </>
+        ) : tvHasBox === false ? field(
+          <>
+            <Label>TV NAME (optional)</Label>
+            <Input
+              value={tvName}
+              onChangeText={(t) => setTvName(String(t || '').slice(0, 60))}
+              placeholder="e.g. Hall TV, Bedroom Smart TV"
+              disabled={locked}
+            />
           </>
         ) : null}
       </>
