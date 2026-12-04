@@ -79,6 +79,53 @@ const ProfileEditAccessTile = ({ partner, onChanged }) => {
  * Combo? (partners.aadhaar_required_for_recharge, default on). When off, recharges go through and
  * the Verify Aadhaar button stays on the customer's card.
  */
+/**
+ * Operator setting: may the operator change a customer's mobile number (customer page > Change)?
+ * partners.mobile_change_allowed, default off. Super admin, or the operator's Super Distributor.
+ */
+const MobileChangeTile = ({ partner }) => {
+  const pid = partner?.partner_id || partner?.id;
+  const [st, setSt] = useState(null); // { allowed, can_edit } | { error }
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setSt(null);
+    OneBssApi.getMobileChangeSetting(pid).then((res) => {
+      if (!live) return;
+      setSt(res.ok && res.data?.success ? { allowed: !!Number(res.data.allowed), can_edit: !!res.data.can_edit } : { error: res.data?.message || 'Not available' });
+    });
+    return () => { live = false; };
+  }, [pid]);
+  const on = !!st?.allowed;
+  const toggle = async () => {
+    if (busy || !st || st.error || !st.can_edit) return;
+    setBusy(true);
+    const res = await OneBssApi.setMobileChangeSetting([pid], !on);
+    setBusy(false);
+    if (!res.ok || res.data?.success === false) { toast.error(res.data?.message || 'Could not change the setting'); return; }
+    setSt((x) => ({ ...x, allowed: !on }));
+    toast.success(!on ? 'This operator can now change customer mobile numbers' : 'Mobile number change is off for this operator');
+  };
+  return (
+    <TouchableOpacity style={styles.pdTile} onPress={toggle} disabled={busy || !st || !!st.error || !st.can_edit} accessibilityRole="switch" accessibilityState={{ checked: on }}>
+      <View style={[styles.pdTileIcon, { backgroundColor: on ? '#05966918' : '#94a3b818' }]}>
+        <Feather name="smartphone" size={16} color={on ? '#059669' : '#64748b'} />
+      </View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={styles.pdTileLabel}>Mobile Number Change</Text>
+        <Text style={styles.pdTileHint} numberOfLines={1}>{!st ? 'Loading…' : st.error ? st.error : on ? 'Allowed on customer page' : 'Off'}</Text>
+      </View>
+      {busy || !st ? (
+        <ActivityIndicator size="small" color="#059669" />
+      ) : st.error ? null : (
+        <View style={{ width: 38, height: 22, borderRadius: 11, padding: 2, backgroundColor: on ? '#059669' : '#cbd5e1', alignItems: on ? 'flex-end' : 'flex-start', opacity: st.can_edit ? 1 : 0.5 }}>
+          <View style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: '#ffffff' }} />
+        </View>
+      )}
+    </TouchableOpacity>
+  );
+};
+
 const AadhaarForRechargeTile = ({ partner, onChanged }) => {
   const raw = partner?.aadhaar_required_for_recharge;
   const on = !(raw === 0 || raw === '0' || raw === false);
@@ -221,13 +268,34 @@ const flattenComboOptions = (options) => {
 // Partners page filters. chip = shown as a button; 'admin' (every admin level) comes from the
 // dashboard's "Total admins" card. level: admin_level from partner.php (hierarchy.php).
 const PARTNER_FILTERS = [
-  { key: '', label: 'All', chip: true },
-  { key: 'operator', label: 'Operators', role: 'operator', chip: true },
   { key: 'l1', label: 'Super Distributors', role: 'admin', level: 1, chip: true },
   { key: 'l2', label: 'Distributors', role: 'admin', level: 2, chip: true },
   { key: 'l3', label: 'Sub Distributors', role: 'admin', level: 3, chip: true },
+  { key: 'operator', label: 'Operators', role: 'operator', chip: true },
+  { key: '', label: 'All', chip: true },
   { key: 'admin', label: 'Admins', role: 'admin' },
 ];
+
+/** partner_id -> its direct children (admins first, then by name), from a full partner list. */
+const childrenMapOf = (list) => {
+  const m = {};
+  (list || []).forEach((p) => {
+    const parent = String(p.created_by ?? '');
+    if (!parent || parent === String(p.partner_id)) return;
+    (m[parent] = m[parent] || []).push(p);
+  });
+  const adm = (p) => (String(p.account_role || '').toLowerCase() === 'admin' ? 0 : 1);
+  Object.values(m).forEach((l) => l.sort((a, b) => adm(a) - adm(b) || String(a.company_name || a.partner_name || '').localeCompare(String(b.company_name || b.partner_name || ''))));
+  return m;
+};
+
+/** The ids of $roots and everything below them. */
+const subtreeIds = (roots, kids) => {
+  const out = new Set();
+  const walk = (id) => { if (out.has(id)) return; out.add(id); (kids[id] || []).forEach((c) => walk(String(c.partner_id))); };
+  roots.forEach((r) => walk(String(r.partner_id)));
+  return out;
+};
 
 export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRoleFilter, refreshSignal = 0 }) => {
   const [detailReloadKey, setDetailReloadKey] = useState(0);
@@ -266,6 +334,8 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   const pPlanMap = can(user, 'partners.plans');
   const pBranches = can(user, 'partners.branches');
   const pKyc = can(user, 'partners.kyc');
+  // operator setting "Mobile number change": the super admin, or a Super Distributor for its operators
+  const pMobileChange = can(user, 'partners.mobile_change') && (isSuperAdminUser || !!(user?.is_top ?? decodeJwt(user?.token || '')?.is_top));
   // gateway accounts per wallet: the super admin, and a Super Distributor for its own operators
   const pGateways = can(user, 'pg.assign', 'view') && (isSuperAdminUser || !!(user?.is_top ?? decodeJwt(user?.token || '')?.is_top));
   const pGatewaysEdit = can(user, 'pg.assign', 'edit');
@@ -305,14 +375,16 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   // Level filter: '' = All (the caller's own level, opened as a tree); any other filter lists
   // EVERY partner of that level below the caller, whatever its parent, with a Parent filter.
   // 'admin' (all admin levels) is still accepted from the dashboard's "Total admins" link.
-  const [selectedRole, setSelectedRole] = useState(initialRoleFilter || '');
+  // the super admin opens on its Super Distributors; an admin on its own level (All, as a tree)
+  const defaultRole = isSuperAdminUser ? 'l1' : '';
+  const [selectedRole, setSelectedRole] = useState(initialRoleFilter || defaultRole);
   const [parentFilter, setParentFilter] = useState(''); // '' = every parent
   const [parentOptions, setParentOptions] = useState([]); // admins that can be a parent
   const [myLevel, setMyLevel] = useState(null); // an admin's own level (1-3); null = super admin
 
   React.useEffect(() => {
-    setSelectedRole(initialRoleFilter || '');
-  }, [initialRoleFilter]);
+    setSelectedRole(initialRoleFilter || defaultRole);
+  }, [initialRoleFilter]); // eslint-disable-line react-hooks/exhaustive-deps
   React.useEffect(() => { setParentFilter(''); }, [selectedRole]);
   const [selectedPartner, setSelectedPartner] = useState(null);
   const [comboChannels, setComboChannels] = useState(null); // a combo's DPO whose channels (+ FTA) are shown
@@ -840,20 +912,27 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
 
   restoreRef.current = restoreFromHash; // the hashchange listener always calls the latest one
 
-  // Level "All" lists only this login's own level; a search there looks through EVERY partner
-  // below it (all levels), loaded once when the first search is typed.
-  const searchAll = !selectedRole && search.trim().length >= 2;
+  // A search looks through the partners listed AND everything below them (Super Distributors:
+  // their distributors, sub distributors and operators; Distributors: everything under them ...).
+  // Level "All" shows the whole hierarchy as a tree. Both use every partner below this login,
+  // loaded once.
+  const searchAll = search.trim().length >= 2;
+  const treeAll = !selectedRole && !searchAll;
   useEffect(() => {
-    if (!searchAll || allPartnersList !== null || loadingAll || bulkOnly) return;
+    if ((!searchAll && !treeAll) || allPartnersList !== null || loadingAll || bulkOnly) return;
     setLoadingAll(true);
     OneBssApi.getPartners('', '', '').then((res) => {
       setLoadingAll(false);
       setAllPartnersList(res.ok && Array.isArray(res.data) ? res.data : []);
     });
-  }, [searchAll, allPartnersList, loadingAll]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [searchAll, treeAll, allPartnersList, loadingAll]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const kidsMap = React.useMemo(() => childrenMapOf(allPartnersList), [allPartnersList]);
+  // what a search covers: the listed partners and everything below them
+  const searchScope = React.useMemo(() => (searchAll && allPartnersList ? subtreeIds(partners, kidsMap) : null), [searchAll, allPartnersList, partners, kidsMap]);
 
   const searchBase = searchAll && allPartnersList
-    ? allPartnersList.map((p) => {
+    ? allPartnersList.filter((p) => !selectedRole || searchScope.has(String(p.partner_id))).map((p) => {
       // the wallet shown: from the main list, or fetched for the matches (below)
       const own = partners.find((x) => String(x.partner_id) === String(p.partner_id));
       return own || (searchWallets[p.partner_id] ? { ...p, ...searchWallets[p.partner_id] } : p);
@@ -871,7 +950,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
       p.partner_mobile?.includes(query) ||
       String(p.partner_id).includes(query);
 
-    const fdef = PARTNER_FILTERS.find((x) => x.key === selectedRole);
+    const fdef = searchAll ? null : PARTNER_FILTERS.find((x) => x.key === selectedRole); // a search covers every level below
     const matchesRole = !fdef || !fdef.role || (p.account_role?.toLowerCase() === fdef.role
       && (!fdef.level || Number(p.admin_level) === fdef.level));
 
@@ -4509,6 +4588,11 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                   {pKyc ? <AadhaarForRechargeTile partner={p} onChanged={(v) => setSelectedPartner((prev) => (prev ? { ...prev, aadhaar_required_for_recharge: v } : prev))} /> : null}
                 </View>
                 )}
+                {isOperatorPartner && pMobileChange ? (
+                  <View style={[styles.pdTileGrid, { marginTop: 10 }]}>
+                    <MobileChangeTile partner={p} />
+                  </View>
+                ) : null}
               </View>
               ) : null}
 
@@ -4739,15 +4823,23 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
               <Text style={{ fontSize: 12.5, color: '#475569', flex: 1 }}>
                 {loadingAll || !allPartnersList
                   ? 'Searching every level…'
-                  : `${filteredPartners.length} match${filteredPartners.length === 1 ? '' : 'es'} in every level (Super Distributors, Distributors, Sub Distributors and operators)`}
+                  : `${filteredPartners.length} match${filteredPartners.length === 1 ? '' : 'es'} ${(() => {
+                    const f = PARTNER_FILTERS.find((x) => x.key === selectedRole);
+                    if (!f || !f.key) return 'in every level (Super Distributors, Distributors, Sub Distributors and operators)';
+                    const pName = parentFilter ? (parentOptions.find((o) => o.id === parentFilter)?.name || '') : '';
+                    return `in the ${f.label}${pName ? ` under ${pName}` : ''} and everyone below them`;
+                  })()}`}
               </Text>
             </View>
           ) : null}
           <PartnersTable
             list={filteredPartners}
-            loading={loading || (searchAll && !allPartnersList)}
+            loading={loading || ((searchAll || treeAll) && !allPartnersList)}
             isMobile={isMobile}
-            showParent={!!selectedRole || searchAll}
+            showParent={(!!selectedRole || searchAll) && !treeAll}
+            // All: the whole hierarchy, opened (− closes a branch)
+            childrenMap={treeAll ? kidsMap : null}
+            defaultOpen={treeAll}
             // + on every admin row (All and the level filters) opens the partners under it
             fetchChildren={(id) => OneBssApi.getPartnersCreatedBy(id)}
             onOpen={(item, above = []) => handleOpenFromTree(item, above)}

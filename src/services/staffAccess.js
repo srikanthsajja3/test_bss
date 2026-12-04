@@ -76,7 +76,7 @@ const TAB_NEEDS = {
   dhcp_devices: [['networking.dhcp', 'view']],
   iptv_renewals: [['iptv.renewals', 'view']],
   internet_renewals: [['internet.customers', 'view']],
-  operator_usage: [['partners.list', 'view']],
+  operator_usage: [['partners.usage', 'allow']],
   payment_gateways: [['pg.accounts', 'view'], ['pg.assign', 'view']],
   payu_payments: [['payments.razorpay', 'view'], ['payments.payu', 'view'], ['payments.hdfc', 'view'], ['partners.provider_sync', 'view']],
   staff: [['staff.users', 'view'], ['staff.roles', 'view']],

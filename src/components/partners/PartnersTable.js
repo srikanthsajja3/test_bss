@@ -83,15 +83,19 @@ const parentLine = (p) => {
   return p.created_by_name ? `Under ${p.created_by_name}` : '';
 };
 
-export const PartnersTable = ({ list, loading, isMobile, emptyText, onOpen, onWallet, onToggleStatus, onImpersonate, impersonatingId, onResetPassword, fetchChildren, showParent = false }) => {
+export const PartnersTable = ({ list, loading, isMobile, emptyText, onOpen, onWallet, onToggleStatus, onImpersonate, impersonatingId, onResetPassword, fetchChildren, showParent = false, childrenMap = null, defaultOpen = false }) => {
   const [open, setOpen] = useState({}); // partner_id -> true
   const [kids, setKids] = useState({}); // partner_id -> { loading, list, error }
 
-  const hasKids = (p) => !!fetchChildren && String(p.account_role || '').toLowerCase() === 'admin'
-    && (n(p.subtree_operators) + n(p.subtree_admins)) > 0;
+  // childrenMap (partner_id -> children, the whole tree already loaded) instead of fetchChildren
+  const isOpen = (id) => (open[id] === undefined ? defaultOpen : open[id]);
+  const hasKids = (p) => (childrenMap
+    ? (childrenMap[String(p.partner_id)] || []).length > 0
+    : !!fetchChildren && String(p.account_role || '').toLowerCase() === 'admin' && (n(p.subtree_operators) + n(p.subtree_admins)) > 0);
 
   const toggle = async (p) => {
     const id = String(p.partner_id);
+    if (childrenMap) { setOpen((o) => ({ ...o, [id]: !isOpen(id) })); return; }
     if (open[id]) { setOpen((o) => ({ ...o, [id]: false })); return; }
     setOpen((o) => ({ ...o, [id]: true }));
     if (kids[id]?.list) return;
@@ -105,6 +109,10 @@ export const PartnersTable = ({ list, loading, isMobile, emptyText, onOpen, onWa
     rows.forEach((p) => {
       out.push({ p, depth, ancestors });
       const id = String(p.partner_id);
+      if (childrenMap) {
+        if (isOpen(id) && (childrenMap[id] || []).length) flatten(childrenMap[id], depth + 1, [...ancestors, p], out);
+        return;
+      }
       if (open[id]) {
         const k = kids[id];
         if (!k || k.loading) out.push({ marker: 'loading', depth: depth + 1, key: `l${id}` });
@@ -116,9 +124,9 @@ export const PartnersTable = ({ list, loading, isMobile, emptyText, onOpen, onWa
   };
 
   const Expander = ({ p }) => {
-    if (!fetchChildren) return null;
+    if (!fetchChildren && !childrenMap) return null;
     if (!hasKids(p)) return isMobile ? null : <View style={styles.expSpacer} />;
-    const on = !!open[String(p.partner_id)];
+    const on = childrenMap ? isOpen(String(p.partner_id)) : !!open[String(p.partner_id)];
     return (
       <TouchableOpacity style={[styles.exp, on && styles.expOn]} onPress={() => toggle(p)} title={on ? 'Hide partners below' : 'Show partners below'} accessibilityLabel={on ? 'Hide partners below' : 'Show partners below'}>
         <Feather name={on ? 'minus' : 'plus'} size={13} color={on ? '#fff' : '#334155'} />
@@ -205,7 +213,7 @@ export const PartnersTable = ({ list, loading, isMobile, emptyText, onOpen, onWa
             <View style={[styles.mRow, { justifyContent: 'space-between', alignItems: 'center' }]}>
               <TouchableOpacity onPress={() => onWallet && onWallet(p)}>
                 {isSplit(p) ? <SplitWallets p={p} inline /> : (
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#059669' }}>Wallet ₹{n(p.wallet_balance).toLocaleString('en-IN')}</Text>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#059669' }}>{p.wallet_balance === undefined ? 'View wallet' : `Wallet ₹${n(p.wallet_balance).toLocaleString('en-IN')}`}</Text>
                 )}
               </TouchableOpacity>
               <StatusTag p={p} />
@@ -287,7 +295,7 @@ export const PartnersTable = ({ list, loading, isMobile, emptyText, onOpen, onWa
               <View style={col('wallet')}>
                 <TouchableOpacity onPress={() => onWallet && onWallet(p)} style={{ alignSelf: 'flex-start' }}>
                   {isSplit(p) ? <SplitWallets p={p} /> : (
-                    <Text style={{ fontSize: 13, fontWeight: '700', color: n(p.wallet_balance) > 0 ? '#059669' : '#64748b' }}>₹{n(p.wallet_balance).toLocaleString('en-IN')}</Text>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: n(p.wallet_balance) > 0 ? '#059669' : '#64748b' }}>{p.wallet_balance === undefined ? 'View' : `₹${n(p.wallet_balance).toLocaleString('en-IN')}`}</Text>
                   )}
                 </TouchableOpacity>
               </View>

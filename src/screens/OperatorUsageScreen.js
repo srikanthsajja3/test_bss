@@ -4,6 +4,7 @@ import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { OneBssApi } from '../services/oneBssApi';
 import { parseApiDate, formatApiDate } from '../components/CustomerAccountsOverview';
+import { can } from '../services/staffAccess';
 
 /**
  * Operator Usage (super admin / admins): the onboarded operators (packages assigned) and whether
@@ -253,7 +254,7 @@ export const OperatorUsageScreen = ({ user, refreshSignal }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
   const role = String(user?.role || '').toLowerCase().replace(/[\s_-]+/g, '');
-  const canAlerts = role === 'superadmin' || (role === 'admin' && !!user?.is_top);
+  const canAlerts = (role === 'superadmin' || (role === 'admin' && !!user?.is_top)) && can(user, 'partners.price_alerts', 'allow');
   const [view, setView] = useState('operators');
   const [usage, setUsage] = useState('');
   const [search, setSearch] = useState('');

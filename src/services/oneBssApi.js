@@ -554,9 +554,22 @@ export const OneBssApi = {
   deleteStaffRole: async (roleId) => del(`/staff_roles.php?role_id=${q(roleId)}`),
   // { staff: [...], roles: [{ role_id, role_name }] }
   getStaff: async () => get('/staff.php'),
-  // staff = { id?, staff_name, staff_phno, role_id, username, password?, status }
+  // staff = { id?, staff_name, staff_phno, role_id, username, password?, status, scope_mode: 'all'|'custom', scope_partners: [ids] }
   saveStaff: async (staff) => (staff.id ? put('/staff.php', staff) : post('/staff.php', staff)),
   deleteStaff: async (id) => del(`/staff.php?id=${q(id)}`),
+  // partners below the logged-in partner, for the staff data-scope picker: { partners: [{ partner_id, parent_id, name, company, username, role }] }
+  getStaffScopeTree: async () => get('/staff.php?scope_tree=1'),
+  // operator setting "Mobile number change" (super admin / Super Distributor)
+  getMobileChangeSetting: async (partnerId) => get(`/mobile_change_settings.php?partner_id=${q(partnerId)}`),
+  setMobileChangeSetting: async (partnerIds, allowed) => post('/mobile_change_settings.php', { partner_ids: partnerIds, allowed: allowed ? 1 : 0 }),
+  // change an internet account's mobile (RADIUS + OneBSS): check first, then change
+  // params { cust_id?, internet_id?, iptv_id? } -> the customer's internet / IPTV / OTT accounts and rules
+  checkMobileChange: async (params = {}) => get(`/customer_mobile_change.php?${Object.entries(params).filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => `${k}=${q(v)}`).join('&')}`),
+  // body { cust_id, internet_ids: [], iptv_keys: [], mobile }
+  changeCustomerMobile: async (body) => post('/customer_mobile_change.php', body),
+  // IPTV branch of a Pioneer customer (operators with 2+ IPTV branches)
+  getIptvBranchChange: async (iptvId) => get(`/iptv_branch_change.php?iptv_id=${q(iptvId)}`),
+  changeIptvBranch: async (iptvId, branchCode) => post('/iptv_branch_change.php', { iptv_id: iptvId, branch_code: branchCode }),
   checkStaffUsername: async (username, exceptId) =>
     get(`/staff.php?check_username=${q(username)}${exceptId ? `&except_id=${q(exceptId)}` : ''}`),
 

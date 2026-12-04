@@ -3,6 +3,8 @@ import { View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity, Modal,
 import { Feather, MaterialCommunityIcons, Ionicons, FontAwesome } from '@expo/vector-icons';
 import { COLORS, GLASS_CARD_INTERACTIVE } from '../constants/theme';
 import { OneBssApi, setApiConfig, newClientRef, decodeJwt } from '../services/oneBssApi';
+import { MobileChangeModal, mobileChangeAccounts, mobileChangeEnabled, mobileChangeOk } from '../components/MobileChangeModal';
+import { IptvBranchModal } from '../components/IptvBranchModal';
 import { BulkOperationsMenu, BulkMigrateModal, BulkRechargeModal } from '../components/internet/BulkOperations';
 import { toast } from '../components/toast/toast';
 import { AddCustomerScreen } from './AddCustomerScreen';
@@ -576,8 +578,9 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
 
   // Item 7 & 8 Modal States
   const [modifyMobileCust, setModifyMobileCust] = useState(null);
-  const [newMobileVal, setNewMobileVal] = useState('');
-  const [savingMobile, setSavingMobile] = useState(false);
+  const [modifyMobileAccId, setModifyMobileAccId] = useState(null); // the account open when Change was pressed
+  const [modifyMobileIptvId, setModifyMobileIptvId] = useState(null); // same, an IPTV account
+  const [branchIptv, setBranchIptv] = useState(null); // IPTV account whose branch is being changed
   const [verifyAadhaarCust, setVerifyAadhaarCust] = useState(null);
   const [showUnregisteredIptvModal, setShowUnregisteredIptvModal] = useState(false);
   const [unregisteredIptvName, setUnregisteredIptvName] = useState('');
@@ -2080,63 +2083,30 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         </View>
       </Modal>
 
-      {/* MODIFY MOBILE NUMBER MODAL (ITEM 7) */}
+      {/* CHANGE MOBILE NUMBER (internet account, RADIUS + OneBSS; only where the operator allows it) */}
       {modifyMobileCust && (
-        <Modal visible transparent animationType="fade" onRequestClose={() => setModifyMobileCust(null)}>
-          <View style={styles.modalOverlay}>
-            <View style={styles.modalCard}>
-              <View style={styles.modalHeader}>
-                <Text style={styles.modalTitle}>Modify Mobile Number</Text>
-                <TouchableOpacity onPress={() => setModifyMobileCust(null)}>
-                  <Feather name="x" size={18} color={COLORS.textDim} />
-                </TouchableOpacity>
-              </View>
-              <Text style={styles.modalSub}>Update subscriber contact mobile number for #{modifyMobileCust.cust_id || modifyMobileCust.id}</Text>
-              <View style={{ marginBottom: 16 }}>
-                <Text style={{ fontSize: 11, fontWeight: '700', color: COLORS.textMuted, marginBottom: 6 }}>PRIMARY MOBILE NUMBER *</Text>
-                <TextInput
-                  style={styles.formInput}
-                  value={newMobileVal}
-                  onChangeText={setNewMobileVal}
-                  placeholder="Enter 10-digit mobile number"
-                  keyboardType="phone-pad"
-                />
-              </View>
-              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
-                <TouchableOpacity style={styles.cancelBtn} onPress={() => setModifyMobileCust(null)}>
-                  <Text style={styles.cancelBtnText}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.saveBtn}
-                  disabled={savingMobile}
-                  onPress={async () => {
-                    if (newMobileVal.trim().length < 10) return toast.info('Please enter a valid 10-digit mobile number');
-                    setSavingMobile(true);
-                    try {
-                      const res = await OneBssApi.updateCustomerProfile({
-                        cust_id: modifyMobileCust.cust_id,
-                        mobile: newMobileVal.trim(),
-                      });
-                      if (!res.ok) {
-                        toast.error(res.data?.message || 'Failed to update mobile number.');
-                        return;
-                      }
-                      toast.success(`Mobile number updated to ${newMobileVal.trim()} in OneBSS.`);
-                      setModifyMobileCust(null);
-                      loadCustomerDataFromApi();
-                    } catch (e) {
-                      toast.error('Failed to update mobile number.');
-                    } finally {
-                      setSavingMobile(false);
-                    }
-                  }}
-                >
-                  <Text style={styles.saveBtnText}>{savingMobile ? 'Updating...' : 'Save Mobile Number'}</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          </View>
-        </Modal>
+        <MobileChangeModal
+          customer={modifyMobileCust}
+          initialInternetId={modifyMobileAccId}
+          initialIptvId={modifyMobileIptvId}
+          kind={modifyMobileIptvId || (!modifyMobileAccId && !mobileChangeAccounts(modifyMobileCust).length) ? 'iptv' : 'internet'}
+          onClose={() => setModifyMobileCust(null)}
+          onDone={async (d) => {
+            setModifyMobileCust(null);
+            loadCustomerDataFromApi();
+            const target = d?.cust_id || activeCustomerId;
+            // the account the user was on, if it changed; else the first changed one
+            const iid = modifyMobileIptvId && !modifyMobileAccId && d?.iptv_id ? null : d?.internet_id;
+            const tid = iid ? null : d?.iptv_id;
+            if (target) {
+              await fetchCustomerDetails(target, true);
+              // open the changed account's details (on its new customer when it moved)
+              if (typeof window !== 'undefined') {
+                window.location.hash = buildListHash([`sub_id=${target}`, ...(iid ? [`open=int_${iid}`] : tid ? [`open=iptv_${tid}`] : [])]);
+              }
+            }
+          }}
+        />
       )}
 
       {/* AADHAAR VERIFY MODAL FOR EXISTING CUSTOMERS (ITEM 5 & ITEM 8) */}
@@ -2685,7 +2655,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         onVerifyCustomer={can(user, 'internet.verify') ? (acc) => setVerifyCustReq(acc) : null}
         onBack={handleCloseCustomerOverview}
         onOpenDetails={handleOpenAccountDetails}
-        onModifyMobile={can(user, 'internet.profile', 'edit') ? (c) => { setModifyMobileCust(c); setNewMobileVal(c?.mobile || ''); } : null}
+        onModifyMobile={can(user, 'internet.mobile_change') && mobileChangeEnabled(activeCustomer) ? (c) => { setModifyMobileAccId(null); setModifyMobileIptvId(null); setModifyMobileCust(c); } : null}
         autoAddIptv={autoAddIptv}
         onAutoAddDone={() => setAutoAddIptv(false)}
         onUnlinkIptv={canLinkIptv ? async (raw) => {
@@ -2732,6 +2702,9 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           onCancelRecharge={() => runCancelRecharge(iptvAcc, 'iptv', false)}
           onDeviceNameSaved={() => fetchCustomerDetails(activeCustomerId, true)}
           canRename={can(user, 'iptv.device_name', 'edit')}
+          onChangeMobile={can(user, 'internet.mobile_change') && mobileChangeOk(iptvAcc)
+            ? () => { setModifyMobileAccId(null); setModifyMobileIptvId(iptvAcc.id); setModifyMobileCust(activeCustomer); } : null}
+          onChangeBranch={can(user, 'iptv.branch') && Number(iptvAcc.branch_count || 0) > 1 ? () => setBranchIptv(iptvAcc) : null}
           readOnly={limitedStaff || String(user?.role || user?.account_role || '').toLowerCase().replace(/[\s_-]+/g, '') === 'admin'}
           onSync={async () => {
             await handleIptvCustomerDetailSync({ id: `iptv_${iptvAcc.id}`, mobile: activeCustomer.mobile, name: activeCustomer.full_name });
@@ -2739,6 +2712,10 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           }}
         />
         {accountActionModals}
+        {branchIptv ? (
+          <IptvBranchModal account={branchIptv} onClose={() => setBranchIptv(null)}
+            onDone={() => { setBranchIptv(null); fetchCustomerDetails(activeCustomerId, true); }} />
+        ) : null}
         </>
       );
     }
@@ -2856,7 +2833,20 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                     : `Account ID: ${activeSubProfile.acc_id ?? activeSubProfile.cust_id ?? '—'}`}
                 </Text>
               </View>
-              <Text style={{ fontSize: 13, color: '#4b5563', marginTop: 4 }}>Mobile: {activeSubProfile.mobile || '—'}</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                <Text style={{ fontSize: 13, color: '#4b5563' }}>Mobile: {activeSubProfile.mobile || '—'}</Text>
+                {activeSubProfile.account_type !== 'iptv' && !readOnlyViewer && can(user, 'internet.mobile_change')
+                  && mobileChangeAccounts(activeCustomer).some((a) => String(a.internet_id) === String(activeSubProfile.internet_id)) ? (
+                  <TouchableOpacity
+                    onPress={() => { setModifyMobileAccId(activeSubProfile.internet_id); setModifyMobileIptvId(null); setModifyMobileCust(activeCustomer); }}
+                    style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 5, backgroundColor: 'rgba(37,99,235,0.08)', borderWidth: 1, borderColor: 'rgba(37,99,235,0.25)', flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                    accessibilityLabel="Change mobile number"
+                  >
+                    <Feather name="edit-2" size={10} color="#2563eb" />
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#2563eb' }}>Edit</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
               <Text style={{ fontSize: 13, color: '#4b5563', marginTop: 2 }}>Expiry Date: {formatApiDate(activeSubProfile.expiration || activeSubProfile.expiryDate)}</Text>
               {(() => {
                 // the provider refused the last recharge: say why (Recheck / Change plan / Cancel & refund on the right)
@@ -3080,12 +3070,9 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                   <Text style={{ fontSize: 13, fontWeight: '600', color: '#000000' }}>{activeSubProfile.mobile || '—'}</Text>
                   {activeSubProfile.mobile_verified ? <Feather name="check-circle" size={13} color="#10b981" /> : null}
                   {/* only with "Edit customer profile" (not admins / technicians) */}
-                  {!readOnlyViewer && can(user, 'internet.profile', 'edit') ? (
+                  {!readOnlyViewer && can(user, 'internet.mobile_change') && mobileChangeAccounts(activeCustomer).some((a) => String(a.internet_id) === String(activeSubProfile.internet_id)) ? (
                   <TouchableOpacity
-                    onPress={() => {
-                      setModifyMobileCust(activeSubProfile);
-                      setNewMobileVal(activeSubProfile.mobile || '');
-                    }}
+                    onPress={() => { setModifyMobileAccId(activeSubProfile.internet_id); setModifyMobileIptvId(null); setModifyMobileCust(activeCustomer); }}
                     style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, backgroundColor: 'rgba(139, 92, 246, 0.1)', borderWidth: 1, borderColor: 'rgba(139, 92, 246, 0.25)', flexDirection: 'row', alignItems: 'center', gap: 4 }}
                     title="Modify Mobile Number"
                   >

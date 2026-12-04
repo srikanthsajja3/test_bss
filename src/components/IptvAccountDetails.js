@@ -93,9 +93,11 @@ const InfoRow = ({ label, value, children, copy }) => (
  *  onSync()      re-sync this customer's STBs from the provider
  *  onComboRecharge()  shown instead of Recharge while the STB is on a running combo
  *  onDeviceNameSaved()  reload after the device name was changed
+ *  onChangeMobile()  "Edit" next to the mobile (operator allows mobile change)
+ *  onChangeBranch()  "Change" next to Branch (operator has 2+ IPTV branches)
  *  readOnly      admins: no recharge / rename
  */
-export const IptvAccountDetails = ({ customer, account, accountIndex, operatorName, onBack, onOpenRecharge, onCancelRecharge, onSync, onComboRecharge, onDeviceNameSaved, readOnly = false, canRename = true, backLabel = 'Back to Accounts', topSlot = null, bottomSlot = null }) => {
+export const IptvAccountDetails = ({ customer, account, accountIndex, operatorName, onBack, onOpenRecharge, onCancelRecharge, onSync, onComboRecharge, onDeviceNameSaved, onChangeMobile = null, onChangeBranch = null, readOnly = false, canRename = true, backLabel = 'Back to Accounts', topSlot = null, bottomSlot = null }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
   const [infoOpen, setInfoOpen] = useState(false);
@@ -155,12 +157,21 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
     { label: 'VC Number', value: vcNo, copy: true },
     { label: 'STB ID', value: stbId },
     { label: 'A/C No', value: pick(account.acc_no, account.account_no, customer.cust_bss_id, customer.cust_id) },
+    { label: 'IPTV Customer ID', value: clean(account.pioneer_user_id) },
     { label: 'Username', value: pick(account.username, customer.mobile) },
     { label: 'User Type', node: userType ? <Badge text={userType.charAt(0).toUpperCase() + userType.slice(1)} bg="#3b82f6" /> : null },
   ];
   const rightRows = [
     { label: 'Operator Name', value: pick(account.operator_name, account.partner_name, operatorName) },
-    { label: 'Branch', value: clean(account.branch_name) },
+    { label: 'Branch', value: clean(account.branch_name), node: !readOnly && onChangeBranch ? (
+      <>
+        <Text style={[styles.infoValue, { flexShrink: 1 }]} selectable>{clean(account.branch_name) || '—'}</Text>
+        <TouchableOpacity style={styles.smallBtn} onPress={onChangeBranch} accessibilityLabel="Change branch">
+          <Feather name="edit-2" size={10} color={IPTV} />
+          <Text style={styles.smallBtnText}>Change</Text>
+        </TouchableOpacity>
+      </>
+    ) : null },
     { label: 'CAF No', value: pick(account.caf_no, account.caf_number) },
     { label: 'Register Date', value: formatLongDate(pick(account.register_date, account.created_at, customer.registered_date)) },
     { label: 'Last Renewal', value: formatLongDate(pick(account.last_renewal, account.dad)) },
@@ -228,10 +239,18 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
           {deviceName && !editingName ? <Text style={styles.deviceSub}>STB {stbId}</Text> : null}
           <Text style={[styles.name, { marginTop: 8 }]} numberOfLines={2}>{name}</Text>
           {mobile ? (
-            <TouchableOpacity style={styles.mobileRow} onPress={() => copyText(mobile, 'Mobile number')}>
-              <Feather name="phone" size={13} color="#64748b" />
-              <Text style={styles.mobileText}>{mobile}</Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+              <TouchableOpacity style={styles.mobileRow} onPress={() => copyText(mobile, 'Mobile number')}>
+                <Feather name="phone" size={13} color="#64748b" />
+                <Text style={styles.mobileText}>{mobile}</Text>
+              </TouchableOpacity>
+              {!readOnly && onChangeMobile ? (
+                <TouchableOpacity style={[styles.smallBtn, { marginTop: 4 }]} onPress={onChangeMobile} accessibilityLabel="Change mobile number">
+                  <Feather name="edit-2" size={10} color={IPTV} />
+                  <Text style={styles.smallBtnText}>Edit</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
           ) : null}
 
           <View style={styles.statusBlock}>
@@ -341,6 +360,8 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
 };
 
 const styles = StyleSheet.create({
+  smallBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 5, backgroundColor: 'rgba(139,92,246,0.08)', borderWidth: 1, borderColor: 'rgba(139,92,246,0.3)' },
+  smallBtnText: { fontSize: 11, fontWeight: '700', color: '#7c3aed' },
   container: { flex: 1, width: '100%', backgroundColor: '#f1f5f9' },
   backBtn: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: '#ffffff', borderWidth: 1, borderColor: COLORS.glassBorder, marginBottom: 16 },
   backBtnText: { fontSize: 12, fontWeight: '700', color: COLORS.textMain },

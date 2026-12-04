@@ -197,13 +197,94 @@ const RoleEditorModal = ({ visible, role, catalog, myPermissions, onClose, onSav
 };
 
 // =====================================================================
+// Data access picker: All, or Custom = chosen distributors / operators.
+// Ticking a distributor ticks everything under it; any operator can then be unticked.
+// =====================================================================
+const ScopePicker = ({ tree, value, onChange }) => {
+  const [qtext, setQ] = useState('');
+  const [open, setOpen] = useState({});
+  const { kids, roots } = useMemo(() => {
+    const byId = {}; const kids = {};
+    tree.forEach((p) => { byId[p.partner_id] = p; });
+    tree.forEach((p) => { const par = byId[p.parent_id] ? p.parent_id : 0; (kids[par] = kids[par] || []).push(p); });
+    const order = (a, b) => (a.role === b.role ? String(a.company || a.name).localeCompare(String(b.company || b.name)) : a.role === 'distributor' ? -1 : 1);
+    Object.values(kids).forEach((l) => l.sort(order));
+    return { kids, roots: kids[0] || [] };
+  }, [tree]);
+  const sel = useMemo(() => new Set(value), [value]);
+  const below = useCallback((id) => {
+    const out = []; const walk = (i) => (kids[i] || []).forEach((c) => { out.push(c.partner_id); walk(c.partner_id); });
+    walk(id); return out;
+  }, [kids]);
+  const toggle = (p) => {
+    const ids = [p.partner_id, ...below(p.partner_id)];
+    const next = new Set(sel);
+    if (sel.has(p.partner_id)) ids.forEach((i) => next.delete(i)); else ids.forEach((i) => next.add(i));
+    onChange([...next]);
+  };
+  const ql = qtext.trim().toLowerCase();
+  const hit = (p) => !ql || [p.name, p.company, p.username].some((t) => String(t || '').toLowerCase().includes(ql));
+  const visible = (p) => hit(p) || (kids[p.partner_id] || []).some(visible);
+  const label = (p) => p.company || p.name || p.username || `#${p.partner_id}`;
+
+  const row = (p, depth) => {
+    if (!visible(p)) return null;
+    const ch = kids[p.partner_id] || [];
+    const on = sel.has(p.partner_id);
+    const nOn = ch.length ? below(p.partner_id).filter((i) => sel.has(i)).length : 0;
+    const nAll = ch.length ? below(p.partner_id).length : 0;
+    const isOpen = !!ql || !!open[p.partner_id];
+    return (
+      <View key={p.partner_id}>
+        <View style={[s.scRow, { paddingLeft: 8 + depth * 18 }]}>
+          {ch.length ? (
+            <TouchableOpacity onPress={() => setOpen((o) => ({ ...o, [p.partner_id]: !o[p.partner_id] }))} style={s.scCaret} accessibilityLabel="Show operators">
+              <Feather name={isOpen ? 'chevron-down' : 'chevron-right'} size={15} color="#64748b" />
+            </TouchableOpacity>
+          ) : <View style={s.scCaret} />}
+          <TouchableOpacity onPress={() => toggle(p)} style={{ flexDirection: 'row', alignItems: 'center', flex: 1, gap: 8 }}>
+            <Feather name={on ? 'check-square' : 'square'} size={16} color={on ? '#059669' : '#94a3b8'} />
+            <View style={{ flex: 1 }}>
+              <Text style={s.scName} numberOfLines={1}>{label(p)}</Text>
+              <Text style={s.scSub} numberOfLines={1}>
+                {p.role === 'distributor' ? 'Distributor' : 'Operator'}{p.username ? ` · ${p.username}` : ''}{ch.length ? ` · ${nOn}/${nAll} under it` : ''}
+              </Text>
+            </View>
+          </TouchableOpacity>
+        </View>
+        {ch.length && isOpen ? ch.map((c) => row(c, depth + 1)) : null}
+      </View>
+    );
+  };
+
+  return (
+    <View style={s.scBox}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+        <TextInput placeholderTextColor="#94a3b8" style={[sharedStyles.input, { flex: 1, paddingVertical: 7 }]} value={qtext} onChangeText={setQ} placeholder="Search distributor / operator" />
+        {value.length ? <TouchableOpacity onPress={() => onChange([])}><Text style={s.scClear}>Clear</Text></TouchableOpacity> : null}
+      </View>
+      <Text style={s.scSub}>{value.length} selected</Text>
+      <ScrollView style={{ maxHeight: 420, marginTop: 4 }} nestedScrollEnabled>
+        {roots.length ? roots.map((p) => row(p, 0)) : <Text style={s.scSub}>No distributors or operators under you.</Text>}
+      </ScrollView>
+    </View>
+  );
+};
+
+// =====================================================================
 // Staff member add / edit
 // =====================================================================
-const StaffModal = ({ visible, staff, roles, onClose, onSaved }) => {
+const StaffModal = ({ visible, staff, roles, onClose, onSaved, inline = false }) => {
   const [f, setF] = useState({});
   const [userMsg, setUserMsg] = useState(null); // { ok, text }
   const [saving, setSaving] = useState(false);
+  const [tree, setTree] = useState(null); // partners below me (null = loading)
   const isEdit = !!staff?.id;
+
+  useEffect(() => {
+    if (!visible || tree) return;
+    OneBssApi.getStaffScopeTree().then((res) => setTree(res.ok ? res.data.partners || [] : []));
+  }, [visible, tree]);
 
   useEffect(() => {
     if (!visible) return;
@@ -214,6 +295,8 @@ const StaffModal = ({ visible, staff, roles, onClose, onSaved }) => {
       username: staff?.username || '',
       password: '',
       status: staff?.status || 'active',
+      scope_mode: staff?.scope_mode === 'custom' ? 'custom' : 'all',
+      scope_partners: staff?.scope_partners || [],
     });
     setUserMsg(null);
   }, [visible, staff, roles]);
@@ -234,6 +317,7 @@ const StaffModal = ({ visible, staff, roles, onClose, onSaved }) => {
     if (userMsg && !userMsg.ok) { toast.error(userMsg.text); return; }
     // new staff: "pol_" + the username and the default password (set by the server)
     if (isEdit && f.password && String(f.password).length < 6) { toast.error('New password: at least 6 characters'); return; }
+    if (f.scope_mode === 'custom' && !(f.scope_partners || []).length) { toast.error('Data access: tick at least one distributor or operator, or choose All'); return; }
     setSaving(true);
     const body = { ...f, username: String(f.username).trim(), staff_name: String(f.staff_name).trim(), staff_phno: String(f.staff_phno).replace(/\D/g, '').slice(-10), ...(isEdit ? { id: staff.id } : {}) };
     if (isEdit && !body.password) delete body.password;
@@ -251,6 +335,7 @@ const StaffModal = ({ visible, staff, roles, onClose, onSaved }) => {
       icon="user-plus"
       onClose={onClose}
       maxWidth={520}
+      inline={inline}
       busy={saving}
       footer={(
         <>
@@ -261,19 +346,21 @@ const StaffModal = ({ visible, staff, roles, onClose, onSaved }) => {
     >
       {!roles.length ? <Note tone="warn" text="You have no roles yet. Open the Roles tab and make one first." /> : null}
       <View style={{ gap: 12 }}>
-        <View>
+        {/* name, mobile, role, username (+ password): side by side on a wide page */}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+        <View style={s.fld}>
           <Text style={sharedStyles.label}>NAME</Text>
           <TextInput placeholderTextColor="#94a3b8" style={sharedStyles.input} value={f.staff_name} onChangeText={set('staff_name')} placeholder="Full name" maxLength={100} />
         </View>
-        <View>
+        <View style={s.fld}>
           <Text style={sharedStyles.label}>MOBILE</Text>
           <TextInput style={sharedStyles.input} value={f.staff_phno} onChangeText={(v) => set('staff_phno')(v.replace(/\D/g, '').slice(0, 10))} placeholder="10-digit mobile" keyboardType="phone-pad" />
         </View>
-        <View>
+        <View style={s.fld}>
           <Text style={sharedStyles.label}>ROLE</Text>
           <Dropdown value={f.role_id} options={roles.map((r) => ({ value: r.role_id, label: r.role_name }))} onChange={set('role_id')} placeholder="Choose a role" />
         </View>
-        <View>
+        <View style={s.fld}>
           <Text style={sharedStyles.label}>LOGIN USERNAME</Text>
           {!isEdit ? (
             <View style={{ flexDirection: 'row', alignItems: 'stretch' }}>
@@ -285,10 +372,8 @@ const StaffModal = ({ visible, staff, roles, onClose, onSaved }) => {
           )}
           {userMsg ? <Text style={{ fontSize: 11.5, marginTop: 4, fontWeight: '600', color: userMsg.ok ? '#059669' : '#dc2626' }}>{userMsg.ok ? '✓ ' : '✗ '}{userMsg.text}</Text> : null}
         </View>
-        {!isEdit ? (
-          <Text style={s.hint}>The login gets the default password. They can change it from the key button next to Log out.</Text>
-        ) : (
-        <View>
+        {isEdit ? (
+        <View style={s.fld}>
           <Text style={sharedStyles.label}>{isEdit ? 'NEW PASSWORD (LEAVE EMPTY TO KEEP)' : 'PASSWORD'}</Text>
           <PasswordInput
             value={f.password}
@@ -297,8 +382,29 @@ const StaffModal = ({ visible, staff, roles, onClose, onSaved }) => {
           />
           {isEdit ? <Text style={s.hint}>The current password is never shown. Leave this empty to keep it.</Text> : null}
         </View>
-        )}
-        <View style={{ flexDirection: 'row', gap: 8 }}>
+        ) : null}
+        </View>
+        {!isEdit ? <Text style={s.hint}>The login gets the default password. They can change it from the key button next to Log out.</Text> : null}
+        {tree && tree.length ? (
+          <View>
+            <Text style={sharedStyles.label}>DATA ACCESS</Text>
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 6, maxWidth: 520 }}>
+              {[['all', 'All', 'globe'], ['custom', 'Custom', 'filter']].map(([k, t, ic]) => (
+                <TouchableOpacity key={k} onPress={() => set('scope_mode')(k)} style={[s.pill, f.scope_mode === k && s.pillOn]}>
+                  <Feather name={ic} size={13} color={f.scope_mode === k ? '#047857' : '#94a3b8'} />
+                  <Text style={[s.pillText, f.scope_mode === k && { color: '#047857' }]}>{t}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            {f.scope_mode === 'custom' ? (
+              <ScopePicker tree={tree} value={f.scope_partners || []} onChange={set('scope_partners')} />
+            ) : (
+              <Text style={s.hint}>Sees every distributor, operator and customer you see.</Text>
+            )}
+            {f.scope_mode === 'custom' ? <Text style={s.hint}>Sees only the ticked distributors / operators and their customers. Ticking a distributor ticks its operators; untick any you want to leave out.</Text> : null}
+          </View>
+        ) : null}
+        <View style={{ flexDirection: 'row', gap: 8, maxWidth: 520 }}>
           {['active', 'disabled'].map((st) => (
             <TouchableOpacity key={st} onPress={() => set('status')(st)} style={[s.pill, f.status === st && (st === 'active' ? s.pillOn : s.pillOff)]}>
               <Feather name={st === 'active' ? 'check-circle' : 'slash'} size={13} color={f.status === st ? (st === 'active' ? '#047857' : '#b91c1c') : '#94a3b8'} />
@@ -377,6 +483,21 @@ export const StaffScreen = ({ user, refreshSignal }) => {
     </TouchableOpacity>
   );
 
+  // Add / Edit Staff: a page of its own (not a pop-up)
+  if (editStaff) {
+    return (
+      <ScrollView style={{ flex: 1, backgroundColor: '#f8fafc' }} contentContainerStyle={{ padding: isMobile ? 12 : 24, gap: 14 }}>
+        <TouchableOpacity onPress={() => setEditStaff(null)} style={s.backBtn}>
+          <Feather name="arrow-left" size={16} color="#0f172a" />
+          <Text style={s.backText}>Back to Staff</Text>
+        </TouchableOpacity>
+        <View style={{ width: '100%' }}>
+          <StaffModal inline visible staff={editStaff} roles={roleOpts} onClose={() => setEditStaff(null)} onSaved={() => { setEditStaff(null); load(); }} />
+        </View>
+      </ScrollView>
+    );
+  }
+
   return (
     <ScrollView style={{ flex: 1, backgroundColor: '#f8fafc' }} contentContainerStyle={{ padding: isMobile ? 12 : 24, gap: 14 }}>
       <View style={s.topBar}>
@@ -421,6 +542,7 @@ export const StaffScreen = ({ user, refreshSignal }) => {
                 <Text style={[s.cell, { flex: isMobile ? undefined : 1.3 }]}>{m.username || <Text style={{ color: '#94a3b8' }}>no login</Text>}</Text>
                 <View style={{ flex: isMobile ? undefined : 1.3 }}>
                   <View style={s.roleTag}><Feather name="shield" size={11} color="#2563eb" /><Text style={s.roleTagText}>{m.role_name || '—'}</Text></View>
+                  {m.scope_mode === 'custom' ? <View style={[s.roleTag, { backgroundColor: '#fef3c7', marginTop: 4 }]}><Feather name="filter" size={11} color="#b45309" /><Text style={[s.roleTagText, { color: '#b45309' }]}>{(m.scope_partners || []).length} partners</Text></View> : null}
                 </View>
                 <View style={{ flex: isMobile ? undefined : 0.9 }}>
                   <View style={[s.status, m.status === 'active' ? s.statusOn : s.statusOff]}>
@@ -483,7 +605,6 @@ export const StaffScreen = ({ user, refreshSignal }) => {
         )
       ) : null}
 
-      <StaffModal visible={!!editStaff} staff={editStaff} roles={roleOpts} onClose={() => setEditStaff(null)} onSaved={() => { setEditStaff(null); load(); }} />
       <RoleEditorModal
         visible={!!editRole}
         role={editRole}
@@ -594,6 +715,15 @@ const s = StyleSheet.create({
   pillOn: { borderColor: '#6ee7b7', backgroundColor: '#ecfdf5' },
   pillOff: { borderColor: '#fca5a5', backgroundColor: '#fef2f2' },
   pillText: { fontSize: 12.5, fontWeight: '700', color: '#94a3b8' },
+  fld: { flexGrow: 1, flexBasis: 260, minWidth: 0 },
+  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#fff' },
+  backText: { fontSize: 13, fontWeight: '700', color: '#0f172a' },
+  scBox: { borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, padding: 8, backgroundColor: '#f8fafc' },
+  scRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6, paddingRight: 8, borderBottomWidth: 1, borderBottomColor: '#eef2f7' },
+  scCaret: { width: 22, alignItems: 'center' },
+  scName: { fontSize: 13, fontWeight: '700', color: '#0f172a' },
+  scSub: { fontSize: 11.5, color: '#64748b' },
+  scClear: { fontSize: 12, fontWeight: '700', color: '#dc2626' },
   // matrix
   // no overflow: hidden here — it would stop the header row from sticking
   matrix: { borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, marginTop: 10 },
