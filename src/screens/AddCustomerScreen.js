@@ -45,6 +45,7 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { OneBssApi, setApiConfig } from '../services/oneBssApi';
+import { MacPhotoScanButton } from '../components/recharge/MacPhotoScanButton';
 import { toast } from '../components/toast/toast';
 import { groupCombos, comboDurationLabel } from '../components/combo/comboGroups';
 import { TagPills, planTags } from '../components/internet/shared';
@@ -1658,7 +1659,14 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
         )}
         {tvHasBox ? field(
           <>
-            <Label>STB NUMBER ({stbLen} characters)</Label>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+              <Label>STB / MAC NUMBER ({stbLen} characters)</Label>
+              <MacPhotoScanButton
+                maxLength={stbLen}
+                disabled={locked}
+                onExtracted={(mac) => setTvStb(String(mac || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, stbLen))}
+              />
+            </View>
             <Input
               value={tvStb}
               onChangeText={(t) => setTvStb(String(t || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, stbLen))}

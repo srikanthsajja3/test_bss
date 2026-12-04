@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity, TextInput, ActivityIndicator,
 import { Feather } from '@expo/vector-icons';
 import { OneBssApi } from '../../services/oneBssApi';
 import { ModalShell } from '../internet/shared';
+import { MacPhotoScanButton } from './MacPhotoScanButton';
 
 /**
  * New IPTV account from a recharge: the questions iptv_pending_account.php asks first.
@@ -123,7 +124,10 @@ export const IptvSetupForm = ({ setup, internetId, busy = false, onSubmit, onCan
 
       {hasBox === true ? (
         <>
-          <Text style={s.label}>STB NUMBER ({len} CHARACTERS)</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 10, marginBottom: 4 }}>
+            <Text style={[s.label, { marginTop: 0, marginBottom: 0 }]}>STB / MAC NUMBER ({len} CHARACTERS)</Text>
+            <MacPhotoScanButton maxLength={len} disabled={busy} onExtracted={(mac) => onStb(mac)} />
+          </View>
           <View style={[s.inputRow, check?.state === 'ok' && s.inputOk, (check?.state === 'no' || check?.state === 'error') && s.inputBad]}>
             <TextInput
               value={stb}

@@ -800,7 +800,12 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
                 <Feather name="wifi" size={14} color="#2563eb" />
               </View>
             </View>
-            <Text style={[styles.metricCardVal, { color: '#1d4ed8' }, isMobile && { fontSize: 20 }]}>{stats.assigned}</Text>
+            <Text style={[styles.metricCardVal, { color: '#1d4ed8' }, isMobile && { fontSize: 20 }]}>
+              {Math.max(Number(stats.assigned || 0), Number(stats.assigned_to_operators || 0)) ||
+                (stats.total === 0 && onus.length > 0
+                  ? onus.filter((o) => o.status === 'assigned' || !!o.assigned_partner_id).length
+                  : 0)}
+            </Text>
           </TouchableOpacity>
 
           {/* Card: Faulty & In Repair */}
@@ -829,7 +834,15 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
               { id: 'all', label: 'All ONUs', count: stats.total },
               { id: 'not_configured', label: 'Not Configured', count: (stats.not_configured ?? 0) + (stats.in_stock ?? 0) },
               { id: 'configured', label: 'Configured Boxes', count: stats.configured || onus.filter((o) => o.status === 'configured').length },
-              { id: 'assigned', label: 'Assigned', count: stats.assigned },
+              {
+                id: 'assigned',
+                label: 'Assigned',
+                count:
+                  Math.max(Number(stats.assigned || 0), Number(stats.assigned_to_operators || 0)) ||
+                  (stats.total === 0 && onus.length > 0
+                    ? onus.filter((o) => o.status === 'assigned' || !!o.assigned_partner_id).length
+                    : 0),
+              },
               { id: 'faulty', label: 'Faulty', count: stats.faulty },
               { id: 'in_repair', label: 'In Repair', count: stats.in_repair },
               { id: 'retired', label: 'Retired', count: stats.retired },
