@@ -4,9 +4,12 @@ import { Feather } from '@expo/vector-icons';
 import { toast } from './toast/toast';
 import { COLORS } from '../constants/theme';
 import { parseApiDate, defaultRechargeType, normaliseIptvAccount, iptvShownExpiry } from './CustomerAccountsOverview';
+import { IptvMoveStbModal } from './IptvMoveStbModal';
+import { IptvStbChangeModal, IptvStbJobNote } from './IptvStbChangeModal';
 import { fixDocUrl, iptvLabel } from './internet/shared';
 import { OneBssApi } from '../services/oneBssApi';
 import { formatApiDate } from './CustomerAccountsOverview';
+import { UnbindLine } from './UnbindLine';
 
 const IPTV = '#8b5cf6';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -97,11 +100,15 @@ const InfoRow = ({ label, value, children, copy }) => (
  *  onChangeBranch()  "Change" next to Branch (operator has 2+ IPTV branches)
  *  readOnly      admins: no recharge / rename
  */
-export const IptvAccountDetails = ({ customer, account, accountIndex, operatorName, onBack, onOpenRecharge, onCancelRecharge, onSync, onComboRecharge, onDeviceNameSaved, onChangeMobile = null, onChangeBranch = null, readOnly = false, canRename = true, backLabel = 'Back to Accounts', topSlot = null, bottomSlot = null }) => {
+export const IptvAccountDetails = ({ customer, account, accountIndex, operatorName, onBack, onOpenRecharge, onCancelRecharge, onSync, onComboRecharge, onDeviceNameSaved, onChangeMobile = null, onChangeBranch = null, onRefresh = null, canChangeStb = false, stbPending = null, onStbReplaced = null, onRefreshAll = null, canRecharge = true, readOnly = false, canRename = true, backLabel = 'Back to Accounts', topSlot = null, bottomSlot = null }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
   const [infoOpen, setInfoOpen] = useState(false);
-  const [syncing, setSyncing] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [stbMode, setStbMode] = useState(null); // 'replace' | 'remove'
+  // just after a Replace STB (kept by the screen, see CustomerScreen): 'updating' while it
+  // re-reads the account, then 'refresh' = no expiry shown, a Refresh button instead
+  const catchingUp = !!stbPending;  const [syncing, setSyncing] = useState(false);
   const [photoFailed, setPhotoFailed] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [nameText, setNameText] = useState('');
@@ -261,14 +268,76 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
             <View style={styles.statusLine}>
               <Text style={styles.statusLabel}>Expiry</Text>
               <View style={{ alignItems: 'flex-end', flexShrink: 1 }}>
-                <Text style={styles.expiryDate}>{formatLongDate(expiryValue)}</Text>
-                <Text style={[styles.expiryHint, { color: hint.color }]}>{hint.text}</Text>
+                {catchingUp ? (
+                  <Text style={[styles.expiryHint, { color: '#7c3aed' }]}>{stbPending === 'updating' ? 'Updating from IPTV…' : 'Press Refresh'}</Text>
+                ) : (
+                  <>
+                    <Text style={styles.expiryDate}>{formatLongDate(expiryValue)}</Text>
+                    <Text style={[styles.expiryHint, { color: hint.color }]}>{hint.text}</Text>
+                  </>
+                )}
 
               </View>
             </View>
           </View>
 
-          {readOnly ? null : account?.combo_lock && !account?.open_recharge ? (
+          {account?.removed ? (
+            // replaced / deleted at IPTV, paid months still waiting (iptv_stb_replace.php)
+            <View style={[styles.comboNote, { flexDirection: 'column', alignItems: 'stretch', gap: 8 }]}>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <Feather name="alert-triangle" size={13} color="#be185d" />
+                <Text style={styles.comboNoteText}>
+                  Removed at IPTV. {account.waiting_months} paid month(s) are held until they are moved to the customer's new STB.
+                </Text>
+              </View>
+              {readOnly ? null : (
+                <TouchableOpacity style={[styles.rechargeBtn, { backgroundColor: IPTV }]} onPress={() => setMoveOpen(true)}>
+                  <Feather name="repeat" size={15} color="#ffffff" />
+                  <Text style={styles.rechargeBtnText}>Move to another STB</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          ) : null}
+          {catchingUp ? (
+            <View style={{ gap: 8, padding: 10, borderRadius: 10, backgroundColor: '#f5f3ff', borderWidth: 1, borderColor: '#ddd6fe' }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                {stbPending === 'updating' ? <ActivityIndicator size="small" color={IPTV} /> : <Feather name="check-circle" size={14} color={IPTV} />}
+                <Text style={{ flex: 1, fontSize: 12.5, color: '#5b21b6' }}>
+                  {stbPending === 'updating' ? "STB replaced. Updating the new box's details from IPTV…" : 'STB replaced. IPTV may take a few minutes to show the new box - press Refresh to see its details.'}
+                </Text>
+              </View>
+              {stbPending === 'refresh' && onRefreshAll ? (
+                <TouchableOpacity style={[styles.stbBtn, { marginTop: 0, backgroundColor: IPTV, borderColor: IPTV }]} onPress={onRefreshAll}>
+                  <Feather name="refresh-cw" size={14} color="#ffffff" />
+                  <Text style={[styles.stbBtnText, { color: '#ffffff' }]}>Refresh</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
+                    {/* Replace STB (running) / Remove STB (expired) */}
+          <IptvStbJobNote job={account?.stb_job} readOnly={readOnly} styles={styles} onChanged={() => onRefresh && onRefresh()}
+            onChangeStb={canChangeStb ? () => { setStbMode('replace'); if (onRefresh) onRefresh(); } : null} />
+          {!readOnly && canChangeStb && !catchingUp && !account?.removed && !account?.stb_job && String(account?.stb_box || '').trim() !== '' ? (
+            !(parseApiDate(expiryValue) && parseApiDate(expiryValue).getTime() > Date.now()) ? (
+              <TouchableOpacity style={[styles.stbBtn, { borderColor: '#fca5a5' }]} onPress={() => setStbMode('remove')}>
+                <Feather name="trash-2" size={14} color="#dc2626" />
+                <Text style={[styles.stbBtnText, { color: '#dc2626' }]}>Remove STB</Text>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity style={styles.stbBtn} onPress={() => setStbMode('replace')}>
+                <Feather name="refresh-cw" size={14} color={IPTV} />
+                <Text style={styles.stbBtnText}>Replace STB</Text>
+              </TouchableOpacity>
+            )
+          ) : null}
+          {stbMode ? (
+            <IptvStbChangeModal account={account} mode={stbMode} onClose={() => setStbMode(null)}
+              onDone={(d) => { const m = stbMode; setStbMode(null); if (m === 'replace' && d?.status === 'done' && onStbReplaced) onStbReplaced(account.id); else if (onRefresh) onRefresh(); }} />
+          ) : null}
+          {moveOpen ? (
+            <IptvMoveStbModal account={account} onClose={() => setMoveOpen(false)} onDone={() => { setMoveOpen(false); onRefresh && onRefresh(); }} />
+          ) : null}
+          {readOnly || account?.removed ? null : account?.combo_lock && !account?.open_recharge ? (
             // on a running combo: only Combo Recharge (same combo) until internet and IPTV have both expired
             <View style={styles.comboNote}>
               <Feather name="layers" size={13} color="#be185d" />
@@ -288,7 +357,18 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
               <Text style={[styles.rechargeBtnText, { color: '#e11d48' }]}>Cancel & refund</Text>
             </TouchableOpacity>
           ) : null}
-          {readOnly || account?.open_recharge || account?.combo_lock ? null : (
+          {readOnly || account?.removed || account?.open_recharge || account?.combo_lock || !account?.solo_recharge || account?.internet_id || !onOpenRecharge || !canRecharge ? null : (
+            // the operator sells IPTV on its own: Recharge here (the window asks the period:
+            // match an internet account, or 1 / 3 / 6 / 12 months)
+            <TouchableOpacity style={styles.rechargeBtn} onPress={onOpenRecharge}>
+              <Feather name={rechargeType === 'advance' ? 'fast-forward' : 'refresh-cw'} size={15} color="#ffffff" />
+              <Text style={styles.rechargeBtnText}>{rechargeType === 'advance' ? 'Renew IPTV' : 'Recharge IPTV'}</Text>
+            </TouchableOpacity>
+          )}
+          {account?.internet_id && !account?.removed ? (
+            <UnbindLine kind="iptv" account={account} customer={customer} onDone={onRefresh} readOnly={readOnly} />
+          ) : null}
+          {readOnly || account?.removed || account?.open_recharge || account?.combo_lock || (account?.solo_recharge && !account?.internet_id) ? null : (
             // Recharge / Renewal is on the internet account now (Internet + IPTV, or IPTV)
             <View style={[styles.comboNote, { backgroundColor: '#f5f3ff', borderColor: '#ddd6fe' }]}>
               <Feather name="wifi" size={13} color="#6d28d9" />
@@ -350,7 +430,7 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
             <InfoRow label="Sub Plan" value={normalised.subplanLabel} />
             <InfoRow label="Activated" value={formatLongDate(account.dad)} />
             <InfoRow label="Next Invoice" value={formatLongDate(account.nxt_inv_date)} />
-            <InfoRow label="Expiry" value={formatLongDate(expiryValue)} />
+            <InfoRow label="Expiry" value={catchingUp ? (stbPending === 'updating' ? 'Updating from IPTV…' : 'Press Refresh') : formatLongDate(expiryValue)} />
             <InfoRow label="Auto Renew" value={autoRenew ? 'On' : 'Off'} />
           </View>
         </View>
@@ -360,6 +440,8 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
 };
 
 const styles = StyleSheet.create({
+  stbBtn: { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 10, borderRadius: 10, borderWidth: 1, borderColor: '#c4b5fd', backgroundColor: '#ffffff', marginTop: 4 },
+  stbBtnText: { fontSize: 13.5, fontWeight: '700', color: '#7c3aed' },
   smallBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 5, backgroundColor: 'rgba(139,92,246,0.08)', borderWidth: 1, borderColor: 'rgba(139,92,246,0.3)' },
   smallBtnText: { fontSize: 11, fontWeight: '700', color: '#7c3aed' },
   container: { flex: 1, width: '100%', backgroundColor: '#f1f5f9' },

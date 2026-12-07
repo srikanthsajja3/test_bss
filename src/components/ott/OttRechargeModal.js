@@ -3,7 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, ScrollView
 import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../../constants/theme';
 import { OneBssApi } from '../../services/oneBssApi';
-import { ModalShell, Btn, KV, Note } from '../internet/shared';
+import { ModalShell, Btn, KV, Note, SearchSelect } from '../internet/shared';
 import { formatApiDate } from '../CustomerAccountsOverview';
 import { confirmDialog } from '../confirm/confirmDialog';
 
@@ -27,6 +27,7 @@ export const OttRechargeModal = ({ visible, inline = false, onClose, account, on
   const [plans, setPlans] = useState([]);
   const [acc, setAcc] = useState(null);
   const [selected, setSelected] = useState(null);
+  const [planKey, setPlanKey] = useState(null); // the package opened (its durations shown)
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -36,6 +37,7 @@ export const OttRechargeModal = ({ visible, inline = false, onClose, account, on
       setLoading(true);
       setError('');
       setSelected(null);
+      setPlanKey(null);
       const res = await OneBssApi.getOttRechargePlans(account.id);
       if (cancelled) return;
       setLoading(false);
@@ -55,7 +57,7 @@ export const OttRechargeModal = ({ visible, inline = false, onClose, account, on
   }, [visible, account?.id]);
 
   const isAdvance = !!acc?.is_active;
-  const plan = plans.find((p) => p.sub_plan_id === selected) || null;
+  const plan = plans.find((p) => selected != null && String(p.sub_plan_id) === String(selected)) || null;
 
   const confirm = async () => {
     if (!plan || submitting) return;
@@ -77,42 +79,77 @@ export const OttRechargeModal = ({ visible, inline = false, onClose, account, on
 
   if (!account) return null;
 
-  const table = (
-    <View style={{ flex: 1 }}>
-      <View style={[styles.tr, styles.thRow]}>
-        <Text style={[styles.th, { width: 30 }]} />
-        <Text style={[styles.th, { flex: 1.6 }]}>Package</Text>
-        <Text style={[styles.th, { width: 90 }]}>Duration</Text>
-        <Text style={[styles.th, { width: 70 }]}>Screens</Text>
-        <Text style={[styles.th, { width: 90, textAlign: 'right' }]}>Price</Text>
-      </View>
-      {plans.length === 0 ? (
-        <Text style={[styles.muted, { padding: 14 }]}>No OTT packages are assigned to this operator yet. Ask your admin to map them under Partners › OTT Plans.</Text>
-      ) : (
-        plans.map((p) => {
-          const on = p.sub_plan_id === selected;
-          const locked = isAdvance && p.sub_plan_id !== acc?.sub_plan_id;
-          return (
-            <TouchableOpacity
-              key={p.sub_plan_id}
-              style={[styles.tr, on && styles.trOn, locked && { opacity: 0.45 }]}
-              onPress={() => !locked && !submitting && setSelected(p.sub_plan_id)}
-              disabled={locked || submitting}
-            >
-              <View style={{ width: 30 }}>
-                <View style={[styles.radio, on && { borderColor: OTT }]}>{on ? <View style={styles.radioDot} /> : null}</View>
-              </View>
-              <View style={{ flex: 1.6, minWidth: 0, paddingRight: 8 }}>
-                <Text style={[styles.td, { fontWeight: '700' }]} numberOfLines={1}>{p.plan_name}</Text>
-                {p.providers_list ? <Text style={styles.tdSub} numberOfLines={2}>{p.providers_list}</Text> : null}
-              </View>
-              <Text style={[styles.td, { width: 90 }]}>{p.duration}</Text>
-              <Text style={[styles.td, { width: 70 }]}>{p.screens ?? '—'}</Text>
-              <Text style={[styles.td, { width: 90, textAlign: 'right', fontWeight: '800' }]}>{money(p.price)}</Text>
-            </TouchableOpacity>
-          );
-        })
-      )}
+  // packages (plans) first, then their durations (sub plans)
+  const groups = [];
+  plans.forEach((p) => {
+    const key = String(p.plan_id ?? p.plan_name);
+    let g = groups.find((x) => x.key === key);
+    if (!g) {
+      g = { key, name: p.plan_name, providers: p.providers_list, subs: [] };
+      groups.push(g);
+    }
+    g.subs.push(p);
+  });
+  groups.forEach((g) => g.subs.sort((x, y) => Number(x.validity_days || 0) - Number(y.validity_days || 0) || Number(x.price) - Number(y.price)));
+  const openKey = planKey ?? (plan ? String(plan.plan_id ?? plan.plan_name) : null);
+  const group = groups.find((g) => g.key === openKey) || null;
+
+  // like the internet Recharge: a package drop-down (with search), then its durations
+  const table = groups.length === 0 ? (
+    <Text style={[styles.muted, { padding: 14 }]}>No OTT packages are assigned to this operator yet. Ask your admin to map them under Partners › OTT Plans.</Text>
+  ) : (
+    <View>
+      <Text style={styles.sectionLabel}>PACKAGE ({groups.length})</Text>
+      <SearchSelect
+        value={openKey}
+        disabled={submitting}
+        accent={OTT}
+        placeholder="Choose a package…"
+        searchPlaceholder="Search package or app (e.g. Zee5)…"
+        emptyText="No package matches"
+        options={groups
+          .filter((g) => !isAdvance || g.subs.some((p) => p.sub_plan_id === acc?.sub_plan_id))
+          .map((g) => ({
+            value: g.key,
+            label: `${g.name}${g.subs.some((p) => p.sub_plan_id === acc?.sub_plan_id) ? '  (current)' : ''}`,
+            sub: g.providers ? String(g.providers) : `from ${money(Math.min(...g.subs.map((p) => Number(p.price) || 0)))}`,
+            search: `${g.providers || ''} ${g.subs.map((p) => p.duration).join(' ')}`,
+          }))}
+        onChange={(k) => {
+          const g = groups.find((x) => x.key === String(k));
+          if (!g) return;
+          setPlanKey(g.key);
+          setSelected(g.subs.length === 1 ? g.subs[0].sub_plan_id : null);
+        }}
+      />
+      {group ? (
+        <>
+          <Text style={styles.sectionLabel}>DURATION ({group.subs.length})</Text>
+          <SearchSelect
+            value={selected}
+            disabled={submitting}
+            accent={OTT}
+            placeholder="Choose a duration…"
+            searchPlaceholder="Search duration…"
+            emptyText="No duration matches"
+            options={group.subs
+              .filter((p) => !isAdvance || p.sub_plan_id === acc?.sub_plan_id)
+              .map((p) => ({
+                value: p.sub_plan_id,
+                label: `${p.duration}${p.sub_plan_id === acc?.sub_plan_id ? '  (current)' : ''}`,
+                sub: `${p.screens ? `${p.screens} screen${Number(p.screens) > 1 ? 's' : ''} · ` : ''}${money(p.price)}`,
+              }))}
+            onChange={(id) => setSelected(id)}
+          />
+        </>
+      ) : null}
+      {plan ? (
+        <View style={styles.summary}>
+          <KV label={isAdvance ? 'Renewing' : 'Package'} value={`${plan.plan_name} · ${plan.duration}`} bold />
+          {plan.screens ? <KV label="Screens" value={String(plan.screens)} /> : null}
+          <KV label="Price" value={money(plan.price)} bold />
+        </View>
+      ) : null}
     </View>
   );
 
@@ -152,7 +189,7 @@ export const OttRechargeModal = ({ visible, inline = false, onClose, account, on
       ) : (
         <>
           <View style={styles.tableBox}>
-            {wide ? table : <ScrollView horizontal contentContainerStyle={{ width: 560 }}>{table}</ScrollView>}
+            {table}
           </View>
         </>
       )}
@@ -164,7 +201,16 @@ const styles = StyleSheet.create({
   muted: { fontSize: 12, color: '#64748b' },
   loadingRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 20, justifyContent: 'center' },
   headerStrip: { padding: 12, borderRadius: 10, backgroundColor: COLORS.bgSecondary, borderWidth: 1, borderColor: 'rgba(0,0,0,0.06)', marginBottom: 10 },
-  tableBox: { borderWidth: 1, borderColor: 'rgba(0,0,0,0.08)', borderRadius: 10, overflow: 'hidden', marginTop: 10 },
+  tableBox: { marginTop: 4 },
+  sectionLabel: { fontSize: 11, fontWeight: '800', color: '#64748b', letterSpacing: 0.4, marginTop: 12, marginBottom: 6 },
+  apps: { fontSize: 11.5, color: '#475569', marginTop: 6, lineHeight: 16 },
+  summary: { marginTop: 16, padding: 12, borderRadius: 10, backgroundColor: COLORS.bgSecondary, borderWidth: 1, borderColor: 'rgba(0,0,0,0.06)' },
+  group: { borderWidth: 1, borderColor: 'rgba(0,0,0,0.08)', borderRadius: 10, backgroundColor: '#ffffff', overflow: 'hidden' },
+  groupOn: { borderColor: OTT, backgroundColor: '#f8fcff' },
+  groupHead: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 },
+  subs: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 12, paddingBottom: 12, paddingLeft: 40 },
+  sub: { padding: 10, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#ffffff' },
+  subOn: { borderColor: OTT, backgroundColor: '#e0f2fe' },
   tr: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#f1f5f9', backgroundColor: '#ffffff' },
   thRow: { backgroundColor: '#f8fafc', paddingVertical: 8 },
   trOn: { backgroundColor: '#f0f9ff' },

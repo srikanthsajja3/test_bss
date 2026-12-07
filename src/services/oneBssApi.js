@@ -570,6 +570,13 @@ export const OneBssApi = {
   // IPTV branch of a Pioneer customer (operators with 2+ IPTV branches)
   getIptvBranchChange: async (iptvId) => get(`/iptv_branch_change.php?iptv_id=${q(iptvId)}`),
   changeIptvBranch: async (iptvId, branchCode) => post('/iptv_branch_change.php', { iptv_id: iptvId, branch_code: branchCode }),
+  // a removed STB's paid months -> the customer's new STB
+  // Replace STB (running) / Remove STB (expired) - iptv_stb_change.php
+  checkIptvStbChange: async (iptvId, stb) => get(`/iptv_stb_change.php?iptv_id=${q(iptvId)}&check_stb=${q(stb)}`),
+  changeIptvStb: async (body) => post('/iptv_stb_change.php', body),
+  getIptvStbOptions: async (iptvId) => get(`/iptv_stb_change.php?iptv_id=${q(iptvId)}&options=1`),
+  getIptvReplaceStb: async (iptvId) => get(`/iptv_replace_stb.php?iptv_id=${q(iptvId)}`),
+  moveIptvToStb: async (iptvId, toIptvId) => post('/iptv_replace_stb.php', { iptv_id: iptvId, to_iptv_id: toIptvId }),
   checkStaffUsername: async (username, exceptId) =>
     get(`/staff.php?check_username=${q(username)}${exceptId ? `&except_id=${q(exceptId)}` : ''}`),
 
@@ -1034,12 +1041,13 @@ export const OneBssApi = {
 
   // subPlanIds: exactly one DPO + any Broadcaster / A-la-carte sub_plan_ids.
   // internetId: the customer's internet account the IPTV dates follow (when it has several)
-  rechargeIptvAccount: async (iptvId, subPlanIds, clientRef, internetId = null) =>
+  // months: 1 / 3 / 6 / 12 -> a fixed 30 / 90 / 180 / 360 days instead of the internet expiry
+  rechargeIptvAccount: async (iptvId, subPlanIds, clientRef, internetId = null, months = null) =>
     post('/iptv_recharge.php', {
       iptv_id: toNum(iptvId),
       sub_plan_ids: (subPlanIds || []).map(toNum),
       ...(clientRef ? { client_ref: clientRef } : {}),
-      ...(internetId ? { internet_id: toNum(internetId) } : {}),
+      ...(months ? { months: toNum(months) } : internetId ? { internet_id: toNum(internetId) } : {}),
     }),
 
   // Combo: one internet account + one STB of the same customer, renewed with a combo plan
@@ -1214,8 +1222,11 @@ export const OneBssApi = {
   saveRadiusBranches: async (partnerId, branchIds) =>
     post('/partner_radius_branches.php', { partner_id: Number(partnerId), branch_ids: branchIds.map(String) }),
 
-  getIptvRechargePlans: async (iptvId, internetId = null) =>
-    get(`/iptv_recharge_plans.php?iptv_id=${q(iptvId)}${internetId ? `&internet_id=${q(internetId)}` : ''}`),
+  // unbind an IPTV / OTT account from its internet account (Super Distributor / super admin)
+  unbindAccount: async (type, id) => post('/account_unbind.php', { type: type === 'ott' ? 'ott' : 'iptv', id: toNum(id) }),
+
+  getIptvRechargePlans: async (iptvId, internetId = null, months = null) =>
+    get(`/iptv_recharge_plans.php?iptv_id=${q(iptvId)}${months ? `&months=${q(months)}` : internetId ? `&internet_id=${q(internetId)}` : ''}`),
 
   syncIptvBranches: async (partnerId, key = '') =>
     post('/iptv_branch_sync.php', { partner_id: toNum(partnerId), key: String(key || '') }),

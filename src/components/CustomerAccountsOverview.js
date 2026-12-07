@@ -137,11 +137,11 @@ export const normaliseIptvAccount = (acc, index) => ({
   id: acc.id,
   title: iptvLabel(acc),
   subtitle: [clean(acc.device_name) && (clean(acc.stb_box) || clean(acc.pioneer_stb_id)) ? `STB ${clean(acc.stb_box) || acc.pioneer_stb_id}` : '', clean(acc.branch_name) ? `Branch ${acc.branch_name}` : '', `IPTV #${acc.id}`].filter(Boolean).join(' · '),
-  statusText: clean(acc.sts) || 'Unknown',
+  statusText: acc.removed ? 'Removed at IPTV' : (clean(acc.sts) || 'Unknown'),
   statusColor: null,
   online: false,
   showOnline: false,
-  planLabel: clean(acc.plan_name) || (acc.plan_id ? `Plan #${acc.plan_id}` : '—'),
+  planLabel: acc.removed ? 'Removed at IPTV — move its paid months' : (clean(acc.plan_name) || (acc.plan_id ? `Plan #${acc.plan_id}` : '—')),
   subplanLabel: clean(acc.subplan_name) || (acc.subplan_id ? `Sub plan #${acc.subplan_id}` : '—'),
   planId: acc.plan_id,
   subPlanId: acc.subplan_id,
@@ -151,7 +151,7 @@ export const normaliseIptvAccount = (acc, index) => ({
   lastSeen: acc.nxt_inv_date,
   balance: acc.balance,
   autoRenew: acc.auto_renew === 1 || acc.auto_renew === '1',
-  canRecharge: !!(acc.id && acc.plan_id),
+  canRecharge: !acc.removed && !!(acc.id && acc.plan_id),
   raw: acc,
 });
 
@@ -247,6 +247,10 @@ const AccountCard = ({ account, onlinePlan, isMobile, onInternetRecharge, onChan
       // (a running account on a package not in our BSS: Renewal books one of the operator's
       // packages for the expiry; Change plan moves it now)
       primary = onInternetRecharge ? { label: isAdvance ? 'Renewal' : 'Recharge', icon: isAdvance ? 'fast-forward' : 'refresh-cw', bg: '#ea580c', onPress: () => onInternetRecharge(account.raw, isAdvance) } : null;
+    } else if (account.raw?.solo_recharge && !account.raw?.internet_id && !account.raw?.combo_lock && !account.raw?.removed && account.raw?.status !== 'deactivated') {
+      // the operator sells IPTV / OTT on its own: its own Recharge (IPTV asks the period)
+      const run = account.kind === 'iptv' ? onIptvRecharge : onOttRecharge;
+      primary = run ? { label: isAdvance ? 'Renewal' : 'Recharge', icon: isAdvance ? 'fast-forward' : 'refresh-cw', bg: account.kind === 'iptv' ? '#7c3aed' : '#0284c7', onPress: () => run(account.raw) } : null;
     } else {
       primary = null; // IPTV / OTT: recharged from their internet account
     }
@@ -348,14 +352,13 @@ const AccountCard = ({ account, onlinePlan, isMobile, onInternetRecharge, onChan
             <Text style={styles.btnQuickText}>{primary.label}</Text>
           </TouchableOpacity>
         ) : null}
-        {account.kind === 'ott' ? (
-          isAdvance && onOttDeactivate && !readOnly ? (
-            <TouchableOpacity style={[styles.btn, styles.btnDetails]} onPress={() => onOttDeactivate(account.raw)} title="Stop the current OTT package (no refund)">
-              <Feather name="slash" size={13} color="#b91c1c" />
-              <Text style={[styles.btnDetailsText, { color: '#b91c1c' }]}>Deactivate</Text>
-            </TouchableOpacity>
-          ) : null
-        ) : (
+        {account.kind === 'ott' && isAdvance && onOttDeactivate && !readOnly ? (
+          <TouchableOpacity style={[styles.btn, styles.btnDetails]} onPress={() => onOttDeactivate(account.raw)} title="Stop the current OTT package (no refund)">
+            <Feather name="slash" size={13} color="#b91c1c" />
+            <Text style={[styles.btnDetailsText, { color: '#b91c1c' }]}>Deactivate</Text>
+          </TouchableOpacity>
+        ) : null}
+        {account.kind === 'ott' && primary && isAdvance && onOttDeactivate && !readOnly ? null : (
           <TouchableOpacity style={[styles.btn, styles.btnDetails]} onPress={() => onDetails(account)}>
             <Text style={styles.btnDetailsText}>Details</Text>
             <Feather name="chevron-right" size={14} color={COLORS.textMain} />
@@ -455,7 +458,7 @@ export const linkedAccountOrder = (customer) => {
   return out;
 };
 
-export const AccountCardsStrip = ({ customer, active, onSelect, onAllAccounts, comboSlot = null, onAddIptv = null, onAddOtt = null }) => {
+export const AccountCardsStrip = ({ customer, active, onSelect, onAllAccounts, comboSlot = null, onAddIptv = null, onAddOtt = null, onRefresh = null, syncing = false, syncState = null, pendingIptv = null, onRecharge = null }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
   // like the All accounts page: an empty IPTV / OTT card when the customer has none and the
@@ -505,6 +508,16 @@ export const AccountCardsStrip = ({ customer, active, onSelect, onAllAccounts, c
         <Text style={styles.stripSub} numberOfLines={1}>#{customer.cust_id} · {cards.length} account{cards.length === 1 ? '' : 's'}</Text>
         <View style={{ flex: 1 }} />
         {comboSlot}
+        {onRefresh ? (
+          // re-reads every account of the customer from RADIUS / IPTV now (same as the automatic sync)
+          <TouchableOpacity style={[styles.stripAll, { marginRight: 8 }, syncing && { opacity: 0.75 }]} onPress={onRefresh} disabled={syncing}
+            accessibilityLabel="Refresh all accounts">
+            {syncing ? <ActivityIndicator size="small" color="#0f766e" /> : <Feather name="refresh-cw" size={13} color="#0f766e" />}
+            <Text style={styles.stripAllText}>
+              {syncing ? 'Refreshing…' : isMobile ? 'Refresh' : `Refresh${syncState?.state === 'done' && syncState.at ? ` · ${syncState.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
         {onAllAccounts ? (
           <TouchableOpacity style={styles.stripAll} onPress={onAllAccounts}>
             <Feather name="grid" size={13} color="#0f766e" />
@@ -567,6 +580,8 @@ export const AccountCardsStrip = ({ customer, active, onSelect, onAllAccounts, c
           const k = KIND[a.kind];
           const on = active && active.kind === a.kind && Number(active.index) === Number(a.index);
           const ex = describeExpiry(a.expiration);
+          // just after a Replace STB: no (possibly passing) expiry until it is refreshed from IPTV
+          const pend = a.kind === 'iptv' && pendingIptv ? pendingIptv[String(customer.iptv_accounts?.[a.index]?.id)] : null;
           return (
             <TouchableOpacity key={a.key} activeOpacity={0.75} onPress={() => !on && onSelect && onSelect(a.kind, a.index)}
               style={[styles.stripCard, { width: isMobile ? 210 : 236 }, on && { borderColor: k.color, backgroundColor: '#ffffff', boxShadow: `0 0 0 2px ${k.soft}` }]}>
@@ -579,8 +594,31 @@ export const AccountCardsStrip = ({ customer, active, onSelect, onAllAccounts, c
               </View>
               <Text style={styles.stripTitle} numberOfLines={1}>{a.title}</Text>
               <Text style={styles.stripPlan} numberOfLines={1}>{a.planLabel && a.planLabel !== '—' ? a.planLabel : 'No package'}{a.subplanLabel && a.subplanLabel !== '—' ? ` · ${a.subplanLabel}` : ''}</Text>
-              <Text style={[styles.stripExp, { color: TONE[ex.tone].fg }]} numberOfLines={1}>{ex.text}</Text>
-              <ValidityBar account={a} />
+              {pend ? (
+                <Text style={[styles.stripExp, { color: '#7c3aed' }]} numberOfLines={1}>{pend === 'updating' ? 'Updating from IPTV…' : 'STB replaced · press Refresh'}</Text>
+              ) : (
+                <>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text style={[styles.stripExp, { color: TONE[ex.tone].fg, flex: 1 }]} numberOfLines={1}>{ex.text}</Text>
+                    {(() => {
+                      // IPTV / OTT sold on its own: Recharge right on the card (Recheck while one is open)
+                      const raw = a.raw;
+                      if (!onRecharge || a.kind === 'internet' || !raw || raw.removed || raw.combo_lock || raw.status === 'deactivated') return null;
+                      // bound to an internet account: recharged from there (unless one is open)
+                      if (!raw.open_recharge && (!raw.solo_recharge || raw.internet_id)) return null;
+                      const adv = defaultRechargeType(a) === 'advance';
+                      return (
+                        <TouchableOpacity onPress={(e) => { if (e?.stopPropagation) e.stopPropagation(); onRecharge(a.kind, raw); }}
+                          style={[styles.stripRecharge, { borderColor: raw.open_recharge ? '#f59e0b' : `${k.color}66`, backgroundColor: raw.open_recharge ? '#fffbeb' : k.soft }]}>
+                          <Feather name={raw.open_recharge ? 'rotate-ccw' : adv ? 'fast-forward' : 'refresh-cw'} size={10} color={raw.open_recharge ? '#b45309' : k.color} />
+                          <Text style={[styles.stripRechargeText, { color: raw.open_recharge ? '#b45309' : k.color }]}>{raw.open_recharge ? 'Recheck' : adv ? 'Renew' : 'Recharge'}</Text>
+                        </TouchableOpacity>
+                      );
+                    })()}
+                  </View>
+                  <ValidityBar account={a} />
+                </>
+              )}
             </TouchableOpacity>
           );
         })}
@@ -1547,6 +1585,8 @@ const styles = StyleSheet.create({
   stripTitle: { fontSize: 13.5, fontWeight: '800', color: '#0f172a' },
   stripPlan: { fontSize: 11.5, color: '#64748b' },
   stripExp: { fontSize: 11.5, fontWeight: '700' },
+  stripRecharge: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1 },
+  stripRechargeText: { fontSize: 10.5, fontWeight: '800' },
   linkedRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3, flexWrap: 'wrap' },
   linkedText: { fontSize: 11.5, color: '#6d28d9', fontWeight: '600' },
   unlinkText: { fontSize: 11.5, fontWeight: '700', color: '#475569', textDecorationLine: 'underline' },

@@ -126,23 +126,39 @@ export const IptvRechargeModal = ({ visible, inline = false, onClose, account, o
   // dates follow (alignId); the period is reloaded for it
   const [internetAccounts, setInternetAccounts] = useState([]);
   const [alignId, setAlignId] = useState(null);
+  // or a fixed period: 1 / 3 / 6 / 12 months (30 / 90 / 180 / 360 days)
+  const [monthOptions, setMonthOptions] = useState([]);
+  const [months, setMonths] = useState(null);
   const [periodLoading, setPeriodLoading] = useState(false);
 
   useEffect(() => {
     if (!visible) {
       setAlignId(null);
+      setMonths(null);
       setInternetAccounts([]);
     }
   }, [visible]);
 
-  // pick another internet account: reload only the period (pack choices stay)
-  const chooseInternet = async (id) => {
-    if (!account || String(id) === String(alignId)) return;
-    setAlignId(id);
+  // the period: reload only the period (pack choices stay)
+  const loadPeriod = async (internetId, m) => {
     setPeriodLoading(true);
-    const res = await OneBssApi.getIptvRechargePlans(account.id, id);
+    const res = await OneBssApi.getIptvRechargePlans(account.id, internetId, m);
     setPeriodLoading(false);
     if (res.ok && res.data?.data) setPeriod(res.data.data.period || null);
+  };
+  // till an internet account's expiry
+  const chooseInternet = async (id) => {
+    if (!account || (String(id) === String(alignId) && !months)) return;
+    setAlignId(id);
+    setMonths(null);
+    loadPeriod(id, null);
+  };
+  // a fixed number of months
+  const chooseMonths = (m) => {
+    if (!account || m === months) return;
+    setMonths(m);
+    setAlignId(null);
+    loadPeriod(null, m);
   };
 
   useEffect(() => {
@@ -157,6 +173,7 @@ export const IptvRechargeModal = ({ visible, inline = false, onClose, account, o
       setAddons(new Set());
       setTab('DPO');
       setAlignId(null);
+      setMonths(null);
       try {
         const res = await OneBssApi.getIptvRechargePlans(account.id);
         if (cancelled) return;
@@ -176,10 +193,20 @@ export const IptvRechargeModal = ({ visible, inline = false, onClose, account, o
         setStb(d.stb || null);
         setPeriod(d.period || null);
         setPending((d.pending_schedule || []).filter((r) => r.status === 'waiting'));
-        const accs = Array.isArray(d.internet_accounts) ? d.internet_accounts : [];
+        // only RUNNING internet accounts can be matched (an expired one is not offered)
+        const accs = (Array.isArray(d.internet_accounts) ? d.internet_accounts : []).filter((x) => x.is_active);
         setInternetAccounts(accs);
-        // one internet account (or none): nothing to ask
+        const mo = Array.isArray(d.month_options) ? d.month_options.map(Number) : [];
+        setMonthOptions(mo);
+        // one running internet account: its expiry by default; none: 1 month by default
         if (accs.length === 1) setAlignId(accs[0].internet_id);
+        else if (!accs.length && mo.includes(1)) {
+          setMonths(1);
+          if (d.period?.mode !== 'months') {
+            const r2 = await OneBssApi.getIptvRechargePlans(account.id, null, 1);
+            if (!cancelled && r2.ok && r2.data?.data?.period) setPeriod(r2.data.data.period);
+          }
+        }
         setCurrentSource(d.current?.source || 'none');
 
         // pre-select the STB's current packs
@@ -251,7 +278,7 @@ export const IptvRechargeModal = ({ visible, inline = false, onClose, account, o
       return next;
     });
 
-  const needsInternetChoice = internetAccounts.length > 1 && !alignId;
+  const needsInternetChoice = internetAccounts.length > 1 && !alignId && !months;
   const confirm = async () => {
     if (!base || ftaMissing || hasConflict || hasPending || submitting || needsInternetChoice || periodLoading) return;
     const ok0 = await confirmDialog({
@@ -263,7 +290,7 @@ export const IptvRechargeModal = ({ visible, inline = false, onClose, account, o
     if (!ok0) return;
     setSubmitting(true);
     try {
-      const ok = await onConfirm(lines.map((p) => p.sub_plan_id), { internetId: alignId });
+      const ok = await onConfirm(lines.map((p) => p.sub_plan_id), months ? { months } : { internetId: alignId });
       if (ok) onClose();
     } finally {
       setSubmitting(false);
@@ -399,6 +426,7 @@ export const IptvRechargeModal = ({ visible, inline = false, onClose, account, o
             <View style={{ width: 13 }} />
           </View>
           <KV label="Period" value={`${isAdvance ? formatApiDate(toYmdHms(start)) : 'Today'} → ${formatApiDate(toYmdHms(end))}`} />
+          <KV label="Duration" value={months ? `${months} month${months > 1 ? 's' : ''} (${days} days)` : `${days} days${period?.mode === 'internet' ? ' (till the internet expiry)' : ''}`} />
 
         </>
       )}
@@ -432,27 +460,47 @@ export const IptvRechargeModal = ({ visible, inline = false, onClose, account, o
         <KV label="Current expiry" value={stb?.expected_expiry ? formatApiDate(stb.expected_expiry) : expiry ? formatApiDate(stb?.expiration || account.expriration) : 'Not active'} />
       </View>
 
-      {/* several internet accounts: which one should the IPTV dates follow? */}
-      {!loading && internetAccounts.length > 1 ? (
+      {/* the period: till an internet account's expiry, or 1 / 3 / 6 / 12 months */}
+      {!loading && (internetAccounts.length > 0 || monthOptions.length > 0) ? (
         <View style={styles.alignBox}>
-          <Text style={styles.alignTitle}>Align IPTV with which internet account?</Text>
-          <Text style={styles.muted}>This customer has {internetAccounts.length} internet accounts. The IPTV period runs till the chosen account's expiry.</Text>
-          <View style={{ gap: 6, marginTop: 8 }}>
-            {internetAccounts.map((a) => {
-              const on = String(alignId) === String(a.internet_id);
-              return (
-                <TouchableOpacity key={a.internet_id} style={[styles.alignRow, on && styles.alignRowOn]} onPress={() => chooseInternet(a.internet_id)} disabled={submitting}>
-                  <View style={[styles.radio, on && styles.radioOn]}>{on ? <View style={styles.radioDot} /> : null}</View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={[styles.rowName, on && { color: '#5b21b6', fontWeight: '700' }]} numberOfLines={1}>{a.username}</Text>
-                    <Text style={styles.rowSub}>{a.is_active ? `Active till ${formatApiDate(a.expiration)}` : `Expired ${a.expiration ? formatApiDate(a.expiration) : ''} — IPTV would be 30 days`}</Text>
-                  </View>
-                  {on && periodLoading ? <ActivityIndicator size="small" color={IPTV} /> : null}
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-          {needsInternetChoice ? <Text style={[styles.rowSub, { color: '#b45309', marginTop: 6 }]}>Choose an internet account to continue.</Text> : null}
+          <Text style={styles.alignTitle}>IPTV period</Text>
+          <Text style={styles.muted}>{internetAccounts.length ? 'Match an internet account\'s expiry, or pick a number of months.' : 'Pick a number of months.'}</Text>
+          {internetAccounts.length ? (
+            <View style={{ gap: 6, marginTop: 8 }}>
+              {internetAccounts.map((a) => {
+                const on = !months && String(alignId) === String(a.internet_id);
+                return (
+                  <TouchableOpacity key={a.internet_id} style={[styles.alignRow, on && styles.alignRowOn]} onPress={() => chooseInternet(a.internet_id)} disabled={submitting || periodLoading}>
+                    <View style={[styles.radio, on && styles.radioOn]}>{on ? <View style={styles.radioDot} /> : null}</View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={[styles.rowName, on && { color: '#5b21b6', fontWeight: '700' }]} numberOfLines={1}>Match {a.username}</Text>
+                      <Text style={styles.rowSub}>{a.is_active ? `Till its expiry ${formatApiDate(a.expiration)}` : `Expired ${a.expiration ? formatApiDate(a.expiration) : ''} — IPTV would be 30 days`}</Text>
+                    </View>
+                    {on && periodLoading ? <ActivityIndicator size="small" color={IPTV} /> : null}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          ) : null}
+          {monthOptions.length ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+              {monthOptions.map((m) => {
+                const on = months === m;
+                return (
+                  <TouchableOpacity key={m} onPress={() => chooseMonths(m)} disabled={submitting || periodLoading}
+                    style={[styles.alignRow, { flexGrow: 1, flexBasis: compact ? '45%' : 0, justifyContent: 'center' }, on && styles.alignRowOn]}>
+                    <View style={[styles.radio, on && styles.radioOn]}>{on ? <View style={styles.radioDot} /> : null}</View>
+                    <View>
+                      <Text style={[styles.rowName, on && { color: '#5b21b6', fontWeight: '700' }]}>{m} Month{m > 1 ? 's' : ''}</Text>
+                      <Text style={styles.rowSub}>{m * 30} days</Text>
+                    </View>
+                    {on && periodLoading ? <ActivityIndicator size="small" color={IPTV} /> : null}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          ) : null}
+          {needsInternetChoice ? <Text style={[styles.rowSub, { color: '#b45309', marginTop: 6 }]}>Choose the period to continue.</Text> : null}
         </View>
       ) : null}
 
