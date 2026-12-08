@@ -5,7 +5,7 @@
 
 const GSR_URL_STORAGE_KEY = 'onebss_gsr_api_base';
 
-const DEFAULT_GSR_URL = 'https://hottest-december-automotive-keyboard.trycloudflare.com';
+const DEFAULT_GSR_URL = 'http://103.99.109.76:7080';
 
 const getDefaultGsrBaseUrl = () => {
   if (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_GSR_API_URL) {

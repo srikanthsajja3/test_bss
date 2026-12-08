@@ -30,6 +30,7 @@ import { BackupsScreen } from './src/screens/BackupsScreen';
 import { LoginDomainsScreen } from './src/screens/LoginDomainsScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { StaffScreen } from './src/screens/StaffScreen';
+import { AttendanceScreen } from './src/screens/AttendanceScreen';
 import { ActivityLogScreen } from './src/screens/ActivityLogScreen';
 import { PaymentGatewaysScreen } from './src/screens/PaymentGatewaysScreen';
 import { PlanMarginsScreen } from './src/screens/PlanMarginsScreen';
@@ -103,7 +104,7 @@ const VALID_TABS = [
   'inventory', 'inventory_devices', 'inventory_inward',
   'inventory_catalog', 'dhcp_devices', 'iptv_renewals', 'internet_renewals', 'operator_usage', 'payu_payments',
   'wallet', 'nas', 'ip_pools', 'nms', 'auth_logs', 'complaints', 'leads',
-  'backups', 'login_domains', 'staff', 'activity', 'plan_margins',
+  'backups', 'login_domains', 'staff', 'attendance', 'activity', 'plan_margins',
   'packages_internet', 'packages_iptv', 'packages_ott', 'packages_combo', 'payment_gateways',
   'transactions',
 ];
@@ -703,6 +704,8 @@ function MainApp() {
         return <PaymentGatewaysScreen key={`pg_${globalRefreshKey}`} user={user} />;
       case 'staff':
         return <StaffScreen user={user} refreshSignal={globalRefreshKey} />;
+      case 'attendance':
+        return <AttendanceScreen user={user} refreshSignal={globalRefreshKey} />;
       case 'activity':
         return <ActivityLogScreen user={user} refreshSignal={globalRefreshKey} />;
       default:
@@ -771,6 +774,8 @@ function MainApp() {
         return { title: 'Payment Gateways', subtitle: 'Your gateway accounts and which operator uses which' };
       case 'staff':
         return { title: 'Staff & Roles', subtitle: 'Your office staff, their logins and what each role may do' };
+      case 'attendance':
+        return { title: 'Attendance', subtitle: 'Biometric face check-in, live logs, leaves, and office geofencing' };
       case 'activity':
         return { title: 'Activity Log', subtitle: 'Who did what, and when' };
       default:

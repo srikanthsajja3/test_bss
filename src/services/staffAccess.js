@@ -89,12 +89,13 @@ const SUPER_ONLY_TABS = ['login_domains', 'auth_logs'];
 export const tabAllowed = (user, tab) => {
   if (SUPER_ONLY_TABS.includes(tab) && !isSuperRole(user)) return false;
   if (!isStaffUser(user)) return true;
+  if (tab === 'attendance') return true;
   if (tab === 'activity') return !isLimitedStaff(user); // everyone sees their own activity (not technicians)
   const need = TAB_NEEDS[tab];
   return need ? canAny(user, need) : false;
 };
 
-const TAB_ORDER = ['dashboard', 'customers', 'iptv_customers', 'ott_customers', 'combo_customers', 'partners', 'plan_margins', 'wallet', 'transactions', 'inventory', 'inventory_inward', 'inventory_devices', 'inventory_catalog', 'complaints', 'leads', 'nas', 'auth_logs', 'dhcp_devices', 'internet_renewals', 'iptv_renewals', 'operator_usage', 'payu_payments', 'payment_gateways', 'backups', 'staff', 'activity'];
+const TAB_ORDER = ['dashboard', 'customers', 'iptv_customers', 'ott_customers', 'combo_customers', 'partners', 'plan_margins', 'wallet', 'transactions', 'inventory', 'inventory_inward', 'inventory_devices', 'inventory_catalog', 'complaints', 'leads', 'nas', 'auth_logs', 'dhcp_devices', 'internet_renewals', 'iptv_renewals', 'operator_usage', 'payu_payments', 'payment_gateways', 'backups', 'staff', 'attendance', 'activity'];
 
 /**
  * The Inventory page to open: the super admin (and super admin staff) gets Inward Stock,

@@ -49,6 +49,7 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
         { id: 'complaints', label: 'Complaints', icon: 'alert-circle' },
         { id: 'leads', label: 'Leads', icon: 'user-plus' },
         { id: 'staff', label: 'Staff & Roles', icon: 'user-check' },
+        { id: 'attendance', label: 'Attendance', icon: 'check-square' },
         { id: 'activity', label: 'Activity Log', icon: 'clock' },
       ]
     : [
@@ -71,6 +72,7 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
         // gateway accounts: the super admin and Super Distributors (is_top in the login token)
         ...(isSuper || isTopAdmin ? [{ id: 'payment_gateways', label: 'Payment Gateways', icon: 'key' }] : []),
         { id: 'staff', label: 'Staff & Roles', icon: 'user-check' },
+        { id: 'attendance', label: 'Attendance', icon: 'check-square' },
         { id: 'activity', label: 'Activity Log', icon: 'clock' },
         ...(isSuper ? [{ id: 'backups', label: 'Backups', icon: 'database' }] : []),
         ...(isSuper ? [{ id: 'login_domains', label: 'Login Domains', icon: 'globe' }] : []),
