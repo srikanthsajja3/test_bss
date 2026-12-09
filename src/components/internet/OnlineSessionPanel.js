@@ -47,6 +47,32 @@ export const OnlineSessionPanel = ({ internetId, username, readOnly = false, onS
   const [error, setError] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [device, setDevice] = useState(null); // { available, ip, mac, ... } - the device's web login
+  const [opening, setOpening] = useState(false);
+
+  const checkDevice = useCallback(async () => {
+    setDevice(null);
+    const r = await OneBssApi.getDeviceLogin(internetId);
+    if (r.ok && r.data?.success) setDevice(r.data);
+  }, [internetId]);
+  useEffect(() => {
+    if (data?.online && !readOnly) checkDevice();
+    else setDevice(null);
+  }, [data, readOnly, checkDevice]);
+
+  const openDevice = async () => {
+    // open the tab now (a tab opened after the request is blocked as a pop-up), then point it at the page
+    const tab = typeof window !== 'undefined' ? window.open('about:blank', '_blank') : null;
+    setOpening(true);
+    const r = await OneBssApi.openDeviceLogin(internetId);
+    setOpening(false);
+    if (!r.ok || !r.data?.success || !r.data?.url) {
+      if (tab) tab.close();
+      setError(r.data?.message || 'Could not open the device page.');
+      return;
+    }
+    if (tab) { try { tab.opener = null; } catch (e) {} tab.location.href = r.data.url; } else if (typeof window !== 'undefined') window.open(r.data.url, '_blank', 'noopener');
+  };
 
   const load = useCallback(async () => {
     if (!internetId) return;
@@ -189,6 +215,18 @@ export const OnlineSessionPanel = ({ internetId, username, readOnly = false, onS
                     <Text style={styles.groupTitle}>{g.title}</Text>
                   </View>
                   {g.fields.map(([l, v, mono, cp]) => <Field key={l} label={l} value={v} mono={mono} copyable={cp} />)}
+                  {g.title === 'Network' && device?.available ? (
+                    <View style={styles.deviceBox}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.deviceTitle}>Device web page</Text>
+                        <Text style={styles.deviceText} numberOfLines={1}>{device.ip}{device.device_model ? ` · ${device.device_model}` : ''}</Text>
+                      </View>
+                      <TouchableOpacity style={styles.loginBtn} onPress={openDevice} disabled={opening} accessibilityLabel="Log in to the device">
+                        {opening ? <ActivityIndicator size="small" color="#ffffff" /> : <Feather name="external-link" size={13} color="#ffffff" />}
+                        <Text style={styles.loginBtnText}>{opening ? 'Opening…' : 'Login'}</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : null}
                 </View>
               ))}
             </View>
@@ -250,6 +288,11 @@ const styles = StyleSheet.create({
   fieldLabel: { fontSize: 11, color: '#64748b' },
   fieldValue: { fontSize: 13, fontWeight: '600', color: COLORS.textMain, flexShrink: 1 },
   mono: { fontFamily: 'monospace', fontSize: 12.5 },
+  deviceBox: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10, padding: 10, borderRadius: 10, backgroundColor: '#eff6ff', borderWidth: 1, borderColor: '#bfdbfe' },
+  deviceTitle: { fontSize: 12.5, fontWeight: '800', color: '#1e3a8a' },
+  deviceText: { fontSize: 12, color: '#1d4ed8', marginTop: 1 },
+  loginBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, height: 34, borderRadius: 8, backgroundColor: '#2563eb' },
+  loginBtnText: { fontSize: 13, fontWeight: '800', color: '#ffffff' },
   logoutBox: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12, padding: 14, borderRadius: 12, backgroundColor: '#fef2f2', borderWidth: 1, borderColor: '#fecaca' },
   logoutTitle: { fontSize: 13.5, fontWeight: '800', color: '#991b1b' },
   logoutText: { fontSize: 12, color: '#b91c1c', marginTop: 2, lineHeight: 17 },

@@ -6,8 +6,9 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, useWindowDimensions, Platform } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { OneBssApi } from '../services/oneBssApi';
-import { SafeSelect } from '../components/SafeSelect';
+import { SearchSelect } from '../components/internet/shared';
 import { ListPager } from '../components/ListPager';
+import { StatementView, RenewalsView, MarginsView } from '../components/reports/FinanceReports';
 
 const VIEWS = [
   { id: 'all', label: 'All', icon: 'layers' },
@@ -47,7 +48,8 @@ const DateBox = ({ value, onChange, label }) => {
   );
 };
 
-export const TransactionsScreen = ({ user, refreshSignal }) => {
+// the list of every wallet entry and recharge (the "Transactions" tab of the reports)
+export const TransactionsList = ({ user, refreshSignal }) => {
   const { width } = useWindowDimensions();
   const wide = width >= 1000;
   const isOperator = user?.role === 'operator';
@@ -165,7 +167,7 @@ export const TransactionsScreen = ({ user, refreshSignal }) => {
         <View style={[s.filters, !wide && { justifyContent: 'flex-start' }]}>
           {!isOperator && (data?.partners || []).length ? (
             <View style={{ minWidth: 220, flex: wide ? 0 : 1 }}>
-              <SafeSelect value={partner} title="Partner" onChange={(v) => setPartner(String(v))} options={partnerOpts} placeholder="All partners" />
+              <SearchSelect value={partner} onChange={(v) => setPartner(String(v))} options={partnerOpts} placeholder="All partners" searchPlaceholder="Search partner…" emptyText="No partner matches" accent="#0f766e" />
             </View>
           ) : null}
           <DateBox label="From" value={from} onChange={setFrom} />
@@ -199,6 +201,9 @@ export const TransactionsScreen = ({ user, refreshSignal }) => {
             </View>
           </View>
 
+          {/* wide: the table scrolls sideways, so no column has to cut its text */}
+          <ScrollView horizontal={wide} contentContainerStyle={wide ? { flexGrow: 1 } : undefined}>
+          <View style={wide ? { flex: 1, minWidth: 1560 } : { flex: 1 }}>
           {wide ? (
             <View style={[s.tr, s.th]}>
               <Text style={[s.thText, { width: 150 }]}>Date</Text>
@@ -206,7 +211,7 @@ export const TransactionsScreen = ({ user, refreshSignal }) => {
               <Text style={[s.thText, { width: 150 }]}>Type</Text>
               <Text style={[s.thText, { flex: 1.3 }]}>Customer</Text>
               <Text style={[s.thText, { width: 112 }]}>Mobile</Text>
-              <Text style={[s.thText, { flex: 1 }]}>Username</Text>
+              <Text style={[s.thText, { width: 260 }]}>Username / account</Text>
               <Text style={[s.thText, { flex: 2.6 }]}>Details</Text>
               <Text style={[s.thText, { width: 120, textAlign: 'right' }]}>Amount</Text>
               <Text style={[s.thText, { width: 120, textAlign: 'right' }]}>Balance after</Text>
@@ -223,7 +228,7 @@ export const TransactionsScreen = ({ user, refreshSignal }) => {
               <View style={{ width: 150 }}>{kindTag(r)}{r.by ? <Text style={s.sub} numberOfLines={1}>by {r.by}</Text> : null}</View>
               <Text style={[s.td, { flex: 1.3, fontWeight: '600' }]} numberOfLines={2}>{r.customer || '—'}</Text>
               <Text style={[s.td, { width: 112 }]} numberOfLines={1}>{r.mobile || '—'}</Text>
-              <Text style={[s.td, { flex: 1 }]} numberOfLines={1}>{r.username || '—'}</Text>
+              <Text style={[s.td, { width: 260, paddingRight: 10 }]}>{r.username || '—'}</Text>
               <View style={{ flex: 2.6, minWidth: 0 }}>{details(r, false)}</View>
               <Text style={[s.td, { width: 120, textAlign: 'right', fontWeight: '800', color: amountColor(r) }]}>{amountText(r)}</Text>
               <Text style={[s.td, { width: 120, textAlign: 'right', color: '#64748b' }]}>{r.balance_after !== null ? money(r.balance_after) : '—'}</Text>
@@ -241,6 +246,8 @@ export const TransactionsScreen = ({ user, refreshSignal }) => {
               {partsOf(r)}
             </View>
           )))}
+          </View>
+          </ScrollView>
           {data && data.total > 0 ? (
             <ListPager isMobile={!wide} loading={loading} total={data.total} shown={rows.length} page={page} pages={Math.max(1, data.total_pages)}
               pageSize={size} sizes={[25, 50, 100, 200]} onPage={setPage} onPageSize={setSize} noun="entries" />
@@ -293,3 +300,24 @@ const s = StyleSheet.create({
   err: { color: '#dc2626', padding: 14 },
   empty: { color: '#64748b', padding: 24, textAlign: 'center' },
 });
+
+// ---------------------------------------------------------------- the Transactions pages
+// Sidebar > Transactions: Renewals · Margins (admin levels) · All transactions · Partner statements
+// (operator: Wallet statement). Statements, renewals and margins read the frozen records
+// (customer / STB / package as they were when the money moved).
+export const TransactionsScreen = ({ user, refreshSignal, page = 'renewals' }) => {
+  const role = user?.role === 'superadmin' ? 'superadmin' : user?.role === 'operator' ? 'operator' : 'admin';
+  if (page === 'all') return <TransactionsList user={user} refreshSignal={refreshSignal} />;
+  return (
+    <View style={{ flex: 1, backgroundColor: '#f8fafc' }}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 16, paddingBottom: 40 }}>
+        {page === 'statement' ? (
+          <StatementView key="st" refreshSignal={refreshSignal} pickPartner={role !== 'operator'} defaultMe={role === 'admin'}
+            title={role === 'operator' ? 'Wallet statement' : 'Statement'} />
+        ) : null}
+        {page === 'renewals' ? <RenewalsView key="rn" refreshSignal={refreshSignal} showOperator={role !== 'operator'} pickPartner={role !== 'operator'} /> : null}
+        {page === 'margins' && role !== 'operator' ? <MarginsView key="mg" refreshSignal={refreshSignal} pickPartner={role === 'superadmin'} /> : null}
+      </ScrollView>
+    </View>
+  );
+};

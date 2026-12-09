@@ -3491,8 +3491,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                     style={{
                       position: 'absolute',
                       top: 44,
-                      left: isMobile ? 0 : undefined,
-                      right: isMobile ? undefined : 0,
+                      left: 0, // the button is at the left of the bar: open to the right of it
                       width: isMobile ? Math.min(340, width - 40) : 380,
                       backgroundColor: '#ffffff',
                       borderRadius: 10,

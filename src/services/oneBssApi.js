@@ -541,9 +541,17 @@ export const OneBssApi = {
     Object.entries(params).forEach(([k, v]) => { if (v !== '' && v !== null && v !== undefined) qs.set(k, String(v)); });
     return get(`/transactions.php?${qs.toString()}`);
   },
+  // finance reports (reports.php): type = wallet | renewals | margins | partners
+  getReport: async (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => { if (v !== '' && v !== null && v !== undefined) qs.set(k, String(v)); });
+    return get(`/reports.php?${qs.toString()}`);
+  },
   getCustomerTransactions: async (internetId, page = 1, limit = 25) => get(`/customer_transactions.php?internet_id=${q(internetId)}&page=${q(page)}&limit=${q(limit)}`),
   getLevelMargins: async (service, topId, adminId) => get(`/plan_level_margins.php?service=${q(service)}${topId ? `&top_id=${q(topId)}` : ''}${adminId ? `&admin_id=${q(adminId)}` : ''}`),
   saveLevelMargins: async (body) => post('/plan_level_margins.php', body),
+  // Bulk assign (one plan, many partners): plans; with a plan, its partner tree and prices
+  getBulkPackages: async (service, topId, group) => get(`/plan_level_margins.php?bulk=1&service=${q(service)}${topId ? `&top_id=${q(topId)}` : ''}${group ? `&group=${q(group)}` : ''}`),
   getNotifications: async () => get('/notifications.php'),
   markNotificationRead: async (id) => post('/notifications.php', id ? { action: 'read', id } : { action: 'read_all' }),
   changeMyPassword: async (current, next) => post('/change_password.php', { current_password: current, new_password: next }),
@@ -1342,6 +1350,9 @@ export const OneBssApi = {
   getInternetOnlineSession: async (internetId) => get(`/internet_online_session.php?internet_id=${q(internetId)}`),
   /** Disconnects the account's current RADIUS session. */
   logoutInternetSession: async (internetId) => post('/internet_online_session.php', { internet_id: toNum(internetId), action: 'logout' }),
+  // the customer's ONU / router web page (Pioneer observer): is it reachable, and open it
+  getDeviceLogin: async (internetId) => get(`/internet_device_login.php?internet_id=${q(internetId)}`),
+  openDeviceLogin: async (internetId) => post('/internet_device_login.php', { internet_id: toNum(internetId) }),
   getInternetSessionHistory: async (internetId, startDate, endDate) =>
     get(`/internet_session_history.php?internet_id=${q(internetId)}&start_date=${q(startDate)}&end_date=${q(endDate)}`),
 

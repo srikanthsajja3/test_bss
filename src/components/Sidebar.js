@@ -19,6 +19,15 @@ const PACKAGE_SUBS = [
   { id: 'packages_combo', label: 'Combo', icon: 'layers', color: '#db2777' },
 ];
 
+// Transactions group: Renewals, Margins (admin levels), All transactions, Partner statements
+const TXN_TABS = ['transactions', 'txn_margins', 'txn_all', 'txn_statement'];
+const txnSubs = (isOperator) => [
+  { id: 'transactions', label: 'Renewals', icon: 'refresh-cw' },
+  ...(isOperator ? [] : [{ id: 'txn_margins', label: 'Margins', icon: 'percent' }]),
+  { id: 'txn_all', label: 'All transactions', icon: 'list' },
+  { id: 'txn_statement', label: isOperator ? 'Wallet statement' : 'Partner statements', icon: 'file-text' },
+];
+
 // Inventory group: Inward Stock, Devices Stock, Vendors & Models
 const INVENTORY_TABS = [
   'inventory',
@@ -125,7 +134,9 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                 ? INVENTORY_TABS.includes(activeTab)
                 : item.id === 'packages'
                   ? PACKAGE_TABS.includes(activeTab)
-                  : activeTab === item.id;
+                  : item.id === 'transactions'
+                    ? TXN_TABS.includes(activeTab)
+                    : activeTab === item.id;
           return (
             <React.Fragment key={item.id}>
               <TouchableOpacity
@@ -171,6 +182,24 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                       >
                         <Feather name={sub.icon} size={13} color={on ? sub.color : COLORS.textMuted} />
                         <Text style={[styles.treeSubText, on && { color: sub.color, fontWeight: '700' }]}>{sub.label}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+
+              {item.id === 'transactions' && !isCollapsed && (
+                <View style={styles.treeContainer}>
+                  {txnSubs(isOperator).filter((sub) => tabAllowed(user, sub.id)).map((sub) => {
+                    const on = activeTab === sub.id;
+                    return (
+                      <TouchableOpacity
+                        key={sub.id}
+                        style={[styles.treeSubItem, on && { backgroundColor: '#0f766e14' }]}
+                        onPress={() => onSelectTab(sub.id)}
+                      >
+                        <Feather name={sub.icon} size={13} color={on ? '#0f766e' : COLORS.textMuted} />
+                        <Text style={[styles.treeSubText, on && { color: '#0f766e', fontWeight: '700' }]}>{sub.label}</Text>
                       </TouchableOpacity>
                     );
                   })}

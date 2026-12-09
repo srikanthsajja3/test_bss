@@ -541,7 +541,7 @@ export const ComboRechargeModal = ({ visible, inline = false, onClose, customer,
           {opts?.combo_lock ? (
             <Note
               tone="info"
-              text={`This customer is on the combo "${opts.combo_lock.combo_name}" till ${formatApiDate(opts.combo_lock.until)}. Only this combo can be renewed now (same package); internet and IPTV can be recharged on their own after both have expired.`}
+              text={`This customer is on the combo "${opts.combo_lock.combo_name}". Only this combo can be renewed now (same package); internet and IPTV can be recharged on their own after both have expired.`}
             />
           ) : null}
           {conflicts.size > 0 ? <Note tone="error" text="Some selected add-ons repeat channels the customer already gets from the DPO / FTA / another add-on (marked in red). Remove them to continue." /> : null}

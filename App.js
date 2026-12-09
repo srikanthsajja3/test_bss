@@ -106,7 +106,7 @@ const VALID_TABS = [
   'wallet', 'nas', 'ip_pools', 'nms', 'auth_logs', 'complaints', 'leads',
   'backups', 'login_domains', 'staff', 'attendance', 'activity', 'plan_margins',
   'packages_internet', 'packages_iptv', 'packages_ott', 'packages_combo', 'payment_gateways',
-  'transactions',
+  'transactions', 'txn_margins', 'txn_all', 'txn_statement',
 ];
 
 export default function App() {
@@ -696,8 +696,11 @@ function MainApp() {
           />
         );
       case 'transactions':
-        // every wallet entry and recharge of this login and everyone below it
-        return <TransactionsScreen user={user} refreshSignal={globalRefreshKey + dataVersion} />;
+      case 'txn_margins':
+      case 'txn_all':
+      case 'txn_statement':
+        // Transactions group: Renewals / Margins / All transactions / Partner statements
+        return <TransactionsScreen user={user} page={{ transactions: 'renewals', txn_margins: 'margins', txn_all: 'all', txn_statement: 'statement' }[activeTab]} refreshSignal={globalRefreshKey + dataVersion} />;
       case 'payment_gateways':
         // the super admin and the Super Distributors: their PayU / Razorpay / HDFC accounts, given to operators
         if (String(user?.role || '').toLowerCase() === 'operator') return null;
@@ -761,7 +764,13 @@ function MainApp() {
       case 'wallet':
         return { title: 'Wallet', subtitle: 'Add money and see your transactions' };
       case 'transactions':
-        return { title: 'Transactions', subtitle: '' };
+        return { title: 'Renewals', subtitle: 'Every recharge, as it was when it was paid' };
+      case 'txn_margins':
+        return { title: 'Margins', subtitle: 'What your wallet earned on the recharges below you' };
+      case 'txn_all':
+        return { title: 'All transactions', subtitle: '' };
+      case 'txn_statement':
+        return { title: user?.role === 'operator' ? 'Wallet statement' : 'Partner statements', subtitle: 'Like a bank statement - newest first' };
       case 'plan_margins':
       case 'packages_internet':
       case 'packages_iptv':

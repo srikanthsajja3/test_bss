@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { SubscriberCard, CardGrid, LayoutSwitch, useListLayout } from '../components/SubscriberCard';
@@ -7,6 +7,8 @@ import { ListPager } from '../components/ListPager';
 import { OneBssApi } from '../services/oneBssApi';
 import { formatApiDate } from '../components/CustomerAccountsOverview';
 import { TagPills } from '../components/internet/shared';
+import { ColSearch, ColSelect, ColDateRange, FilterCell, dateRangeParams } from '../components/ColumnFilters';
+import { OperatorFilterButton } from '../components/OperatorFilterButton';
 
 // Combo subscribers (combo_users.php): every internet account renewed with a combo - its latest
 // combo (Plan / Sub plan), the STB / OTT with it, and whether it is still running.
@@ -50,16 +52,43 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
   const [error, setError] = useState('');
   const seq = useRef(0);
 
+  // filter row under the header (as on the Internet / IPTV / OTT lists) - filters on the server
+  const EMPTY = { username: '', name: '', operator: '', plan: '', sub: '', part: '', expiry: null };
+  const [cf, setCf] = useState(EMPTY);
+  const [cfText, setCfText] = useState({ username: '', name: '', part: '' });
+  const [operators, setOperators] = useState([]);
+  const [plans, setPlans] = useState([]);
+  const [subs, setSubs] = useState([]);
+  const setCol = (k, v) => setCf((f) => ({ ...f, [k]: v }));
+  useEffect(() => {
+    const t = setTimeout(() => setCfText({ username: cf.username.trim(), name: cf.name.trim(), part: cf.part.trim() }), 400);
+    return () => clearTimeout(t);
+  }, [cf.username, cf.name, cf.part]);
+  const hasCol = useMemo(() => Object.values(cf).some((v) => (v && typeof v === 'object' ? !!v.preset : String(v ?? '').trim() !== '')) || status !== 'all', [cf, status]);
+  const resetCols = () => { setCf(EMPTY); setCfText({ username: '', name: '', part: '' }); setStatus('all'); };
+  const colQuery = {
+    partner_id: cf.operator || undefined, f_username: cfText.username, f_name: cfText.name, f_part: cfText.part, f_plan: cf.plan || undefined, f_sub: cf.sub || undefined,
+    ...dateRangeParams(cf.expiry),
+  };
+  const colKey = JSON.stringify(colQuery);
+  // operators (the internet accounts' operators) for the Operator filters
+  useEffect(() => {
+    if (isOperator) return undefined;
+    let live = true;
+    OneBssApi.getListFacets('internet', '').then((res) => { if (live && res?.ok && res.data?.success) setOperators(res.data.operators || []); }).catch(() => {});
+    return () => { live = false; };
+  }, [isOperator, refreshSignal]);
+
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search.trim()), 350);
     return () => clearTimeout(t);
   }, [search]);
-  useEffect(() => setPage(1), [debounced, status, type, pageSize]);
+  useEffect(() => setPage(1), [debounced, status, type, pageSize, colKey]);
 
   useEffect(() => {
     const my = ++seq.current;
     setLoading(true);
-    OneBssApi.getComboUsers({ page, limit: pageSize, status, search: debounced, combo_type: type }).then((res) => {
+    OneBssApi.getComboUsers({ page, limit: pageSize, status, search: debounced, combo_type: type, facets: 1, ...colQuery }).then((res) => {
       if (my !== seq.current) return;
       setLoading(false);
       if (!res.ok || !res.data?.success) {
@@ -71,8 +100,9 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
       setRows(Array.isArray(res.data.data) ? res.data.data : []);
       setTotal(Number(res.data.total || 0));
       setCounts(res.data.counts || {});
+      if (res.data.facets) { setPlans(res.data.facets.plans || []); setSubs(res.data.facets.subs || []); }
     });
-  }, [page, pageSize, debounced, status, type, refreshSignal]);
+  }, [page, pageSize, debounced, status, type, colKey, refreshSignal]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // the customer on the Internet page (their internet account opens)
   const open = (r) => {
@@ -103,10 +133,35 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
         <Text style={[styles.th, { flex: 0.9, minWidth: 100 }]}>Status</Text>
         <Text style={[styles.th, { flex: 1.5, minWidth: 150 }]}>Customer</Text>
         {!isOperator ? <Text style={[styles.th, { flex: 1.5, minWidth: 140 }]}>Operator</Text> : null}
-        <Text style={[styles.th, { flex: 2.2, minWidth: 220 }]}>Combo plan</Text>
+        <Text style={[styles.th, { flex: 2.2, minWidth: 220 }]}>Plan</Text>
+        <Text style={[styles.th, { flex: 1.2, minWidth: 130 }]}>Sub plan</Text>
         <Text style={[styles.th, { flex: 1.5, minWidth: 150 }]}>STB / OTT</Text>
-        <Text style={[styles.th, { flex: 1, minWidth: 100, textAlign: 'right' }]}>Paid</Text>
         <Text style={[styles.th, { flex: 1.4, minWidth: 140 }]}>Valid till</Text>
+      </View>
+      <View style={styles.filterRow}>
+        <FilterCell flex={1.3} minWidth={120}><ColSearch value={cf.username} onChange={(v) => setCol('username', v)} placeholder="Username" /></FilterCell>
+        <FilterCell flex={0.9} minWidth={100}>
+          <ColSelect value={status === 'all' ? '' : status} options={CHIPS.filter((c) => c.id !== 'all').map((c) => ({ value: c.id, label: c.label }))} onChange={(v) => setStatus(v || 'all')} placeholder="Status" />
+        </FilterCell>
+        <FilterCell flex={1.5} minWidth={150}><ColSearch value={cf.name} onChange={(v) => setCol('name', v)} placeholder="Name or mobile" /></FilterCell>
+        {!isOperator ? (
+          <FilterCell flex={1.5} minWidth={140}>
+            <ColSelect value={cf.operator} options={operators} onChange={(v) => setCol('operator', v ? String(v) : '')} placeholder="Operator" allLabel="All operators" searchable />
+          </FilterCell>
+        ) : null}
+        <FilterCell flex={2.2} minWidth={220}>
+          <ColSelect value={cf.plan} options={plans} onChange={(v) => setCf((f) => ({ ...f, plan: v || '', sub: '' }))} placeholder="Plan" allLabel="All plans" searchable />
+        </FilterCell>
+        <FilterCell flex={1.2} minWidth={130}>
+          <ColSelect value={cf.sub} options={subs} onChange={(v) => setCol('sub', v || '')} placeholder="Sub plan" allLabel="All sub plans" searchable />
+        </FilterCell>
+        <FilterCell flex={1.5} minWidth={150}><ColSearch value={cf.part} onChange={(v) => setCol('part', v)} placeholder="STB / OTT ID" /></FilterCell>
+        <View style={{ flex: 1.4, minWidth: 140, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <View style={{ flex: 1, minWidth: 0 }}><ColDateRange value={cf.expiry} onChange={(v) => setCol('expiry', v)} placeholder="Valid till" /></View>
+          {hasCol ? (
+            <TouchableOpacity style={styles.resetBtn} onPress={resetCols} title="Clear filters"><Feather name="x-circle" size={14} color="#dc2626" /></TouchableOpacity>
+          ) : null}
+        </View>
       </View>
       {rows.length === 0 ? empty : rows.map((r) => {
         const st = statusPill(r);
@@ -131,14 +186,11 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
               </View>
             ) : null}
             <View style={{ flex: 2.2, minWidth: 220 }}>
-              <Text style={[styles.td, { fontWeight: '700' }]} numberOfLines={1}>{r.plan_name || r.combo_name}</Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3, flexWrap: 'wrap' }}>
-                {r.sub_name ? <Text style={styles.sub}>{r.sub_name}</Text> : null}
-                <TagPills tags={typeTags(r.combo_type)} />
-              </View>
+              <Text style={[styles.td, { fontWeight: '700' }]} numberOfLines={2}>{r.plan_name || r.combo_name}</Text>
+              <View style={{ marginTop: 3 }}><TagPills tags={typeTags(r.combo_type)} /></View>
             </View>
+            <Text style={[styles.td, { flex: 1.2, minWidth: 130, fontWeight: '600' }]}>{r.sub_name || '—'}</Text>
             <Text style={[styles.td, { flex: 1.5, minWidth: 150 }]} numberOfLines={2}>{partsOf(r) || '—'}</Text>
-            <Text style={[styles.td, { flex: 1, minWidth: 100, textAlign: 'right', fontWeight: '700' }]}>{money(r.amount)}</Text>
             <View style={{ flex: 1.4, minWidth: 140 }}>
               <Text style={styles.td}>{r.internet_expiry ? formatApiDate(r.internet_expiry) : '—'}</Text>
               {st.tag ? <Text style={styles.sub}>{st.tag}</Text> : null}
@@ -151,7 +203,7 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: COLORS.bgPrimary }} contentContainerStyle={{ padding: isMobile ? 12 : 24 }}>
-      <View style={styles.card}>
+      <View style={[styles.card, { zIndex: 50 }]}>
         <View style={styles.searchBox}>
           <Feather name="search" size={15} color="#94a3b8" />
           <TextInput
@@ -163,7 +215,10 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
           />
           {search ? <TouchableOpacity onPress={() => setSearch('')}><Feather name="x" size={15} color="#94a3b8" /></TouchableOpacity> : null}
         </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 10, flexWrap: 'wrap' }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 10, flexWrap: 'wrap', zIndex: 50 }}>
+          {!isOperator && operators.length ? (
+            <OperatorFilterButton value={cf.operator} options={operators} onChange={(v) => setCol('operator', v ? String(v) : '')} accent={COMBO} />
+          ) : null}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 1, flexShrink: 1 }}>
             {CHIPS.map((c) => (
               <TouchableOpacity key={c.id} style={[styles.chip, status === c.id && styles.chipOn]} onPress={() => setStatus(c.id)}>
@@ -220,7 +275,7 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
                     onOpen={r.cust_id ? () => open(r) : undefined}
                     openLabel="View"
                     cells={[
-                      { label: 'Combo', value: r.plan_name || r.combo_name, sub: [r.sub_name, money(r.amount)].filter(Boolean).join(' · ') },
+                      { label: 'Combo', value: r.plan_name || r.combo_name, sub: r.sub_name || null },
                       { label: 'Valid till', value: r.internet_expiry ? formatApiDate(r.internet_expiry) : '—', tag },
                       { label: 'With', value: partsOf(r) || '—' },
                       !isOperator ? { label: 'Operator', value: r.operator, sub: r.operator_login || null } : { label: 'Mobile', value: r.mobile, valueColor: '#1d4ed8' },
@@ -260,6 +315,8 @@ const styles = StyleSheet.create({
   pill: { alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12 },
   pillText: { fontSize: 10, fontWeight: '700' },
   empty: { padding: 20, fontSize: 13, color: '#64748b', textAlign: 'center' },
+  filterRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#e2e8f0', backgroundColor: '#fcfcfd', zIndex: 20 },
+  resetBtn: { width: 30, height: 30, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: '#fef2f2', borderWidth: 1, borderColor: '#fecaca' },
 });
 
 export default ComboSubscribersScreen;

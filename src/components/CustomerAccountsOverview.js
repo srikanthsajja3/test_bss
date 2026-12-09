@@ -340,7 +340,7 @@ const AccountCard = ({ account, onlinePlan, isMobile, onInternetRecharge, onChan
         <View style={styles.comboLock}>
           <Feather name="layers" size={13} color="#be185d" />
           <Text style={styles.comboLockText} numberOfLines={2}>
-            On combo "{account.raw.combo_lock.combo_name}" till {formatApiDate(account.raw.combo_lock.until, false)}. Use Combo recharge.
+            On combo "{account.raw.combo_lock.combo_name}". Use Combo recharge.
           </Text>
         </View>
       ) : null}

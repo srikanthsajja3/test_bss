@@ -7,6 +7,7 @@ import { ListPager } from '../components/ListPager';
 import { OneBssApi } from '../services/oneBssApi';
 import { formatApiDate } from '../components/CustomerAccountsOverview';
 import { ColSearch, ColSelect, ColDateRange, FilterCell, dateRangeParams } from '../components/ColumnFilters';
+import { OperatorFilterButton } from '../components/OperatorFilterButton';
 
 const OTT = '#0ea5e9';
 const CHIPS = [
@@ -217,7 +218,7 @@ export const OttSubscribersScreen = ({ user, refreshSignal = 0, initialRange = '
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: COLORS.bgPrimary }} contentContainerStyle={{ padding: isMobile ? 12 : 24 }}>
-      <View style={styles.card}>
+      <View style={[styles.card, { zIndex: 50 }]}>
         <View style={styles.searchBox}>
           <Feather name="search" size={15} color="#94a3b8" />
           <TextInput
@@ -238,7 +239,10 @@ export const OttSubscribersScreen = ({ user, refreshSignal = 0, initialRange = '
             <TouchableOpacity onPress={() => setRange('')} accessibilityLabel="Show all OTT subscribers"><Feather name="x" size={14} color="#64748b" /></TouchableOpacity>
           </View>
         ) : null}
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 10 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 10, zIndex: 50 }}>
+          {!isOperator && facets.operators.length ? (
+            <OperatorFilterButton value={cf.operator} options={facets.operators} onChange={(v) => setCol('operator', v ? String(v) : '')} accent={OTT} />
+          ) : null}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }}>
             {CHIPS.map((c) => (
               <TouchableOpacity key={c.id} style={[styles.chip, status === c.id && styles.chipOn]} onPress={() => setStatus(c.id)}>

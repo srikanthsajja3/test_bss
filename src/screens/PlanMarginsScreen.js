@@ -14,6 +14,7 @@ import { can, tabAllowed } from '../services/staffAccess';
 import { SafeSelect } from '../components/SafeSelect';
 import { IptvChannelsModal } from '../components/iptv/IptvChannelsModal';
 import { TagPills } from '../components/internet/shared';
+import { BulkAssignView } from '../components/plans/BulkAssignView';
 
 // Combos: a Sub plan's label from the combo name ("..._3 Months" -> "3 Months"), else its days
 const comboSubLabel = (p) => {
@@ -302,6 +303,8 @@ export const PlanMarginsScreen = ({ user, refreshSignal, service = 'internet', o
   const [pFilter, setPFilter] = useState('all');
   // list of all partners first; "Assign Packages" opens the assign page of one partner
   const [assigning, setAssigning] = useState(!!focus?.partner);
+  const [bulk, setBulk] = useState(false); // Bulk assign: one plan to many partners
+  useEffect(() => { setBulk(false); }, [service, topId]);
   const [q, setQ] = useState('');
   const [show, setShow] = useState('all');
   const [def, setDef] = useState('');
@@ -566,6 +569,12 @@ export const PlanMarginsScreen = ({ user, refreshSignal, service = 'internet', o
               options={data.tops.map((t) => ({ value: String(t.partner_id), label: `${t.partner_name} · ${t.label}` }))}
             />
           </View>
+        ) : null}
+        {data?.mode === 'set' && data?.top && canEdit && !assigning && !bulk ? (
+          <TouchableOpacity style={[st.ghostBtn, { backgroundColor: '#0f766e', borderColor: '#0f766e' }]} onPress={() => setBulk(true)}>
+            <Feather name="users" size={14} color="#fff" />
+            <Text style={[st.ghostText, { color: '#fff' }]}>Bulk assign</Text>
+          </TouchableOpacity>
         ) : null}
         {data?.can_sync && data?.top && service !== 'combo' ? (
           <TouchableOpacity style={[st.ghostBtn, syncing && { opacity: 0.6 }]} onPress={sync} disabled={syncing}>
@@ -935,7 +944,11 @@ export const PlanMarginsScreen = ({ user, refreshSignal, service = 'internet', o
     <View style={{ flex: 1, backgroundColor: '#f8fafc' }}>
       <View style={st.page}>
         {topBar}
-        {isSet && !assigning ? (
+        {isSet && bulk ? (
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 40 }}>
+            <BulkAssignView key={`${service}:${data.top.partner_id}`} service={service} svc={svc} topId={data.top.partner_id} onClose={() => setBulk(false)} onSaved={load} />
+          </ScrollView>
+        ) : isSet && !assigning ? (
           <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 40 }}>
             <PartnersTable admins={admins} filter={pFilter} setFilter={setPFilter} q={pq} setQ={setPq} canEdit={canEdit} wide={wide} svc={svc}
               totalPackages={data.packages ?? allPlans.length} onAssign={openAssign} loading={loading || data.service !== service} />
