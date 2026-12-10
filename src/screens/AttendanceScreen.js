@@ -62,7 +62,8 @@ export const AttendanceScreen = ({ user, refreshSignal }) => {
   const [selectedEmpId, setSelectedEmpId] = useState(myEmpId || '');
   const [markImage, setMarkImage] = useState('');
   const [marking, setMarking] = useState(false);
-  const [gpsStatus, setGpsStatus] = useState(null); // { lat, lng, accuracy, distance, allowed, officeName }
+  const [checkingGps, setCheckingGps] = useState(false);
+  const [gpsStatus, setGpsStatus] = useState(null); // { lat, lng, accuracy, distance, allowed, allowedRadius, officeName, error }
   const [lastVerifyInfo, setLastVerifyInfo] = useState(null);
 
   // History filter
@@ -86,7 +87,7 @@ export const AttendanceScreen = ({ user, refreshSignal }) => {
   const [officeAddr, setOfficeAddr] = useState('');
   const [officeLat, setOfficeLat] = useState('');
   const [officeLng, setOfficeLng] = useState('');
-  const [officeRadius, setOfficeRadius] = useState('150');
+  const [officeRadius, setOfficeRadius] = useState('50');
   const [deptName, setDeptName] = useState('');
   const [holName, setHolName] = useState('');
   const [holDate, setHolDate] = useState(todayIsoDate());
@@ -149,9 +150,10 @@ export const AttendanceScreen = ({ user, refreshSignal }) => {
 
   const checkGpsLocation = useCallback(() => {
     if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.geolocation) {
-      toast.warning('Geolocation is not available in this browser');
+      setGpsStatus({ error: 'Geolocation is not supported in this browser.' });
       return;
     }
+    setCheckingGps(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const { latitude, longitude, accuracy } = pos.coords;
@@ -161,24 +163,36 @@ export const AttendanceScreen = ({ user, refreshSignal }) => {
           store.offices.find((o) => o.status === 'active') ||
           store.offices[0];
         if (office) {
+          const allowedRadius = Number(office.allowed_radius_meters || store.settings.default_office_radius_meters || 50);
           const dist = haversineMeters(latitude, longitude, Number(office.latitude), Number(office.longitude));
-          const allowed = dist <= Number(office.allowed_radius_meters || 150);
+          const allowed = dist <= allowedRadius;
           setGpsStatus({
             lat: latitude.toFixed(6),
             lng: longitude.toFixed(6),
             accuracy: Math.round(accuracy || 0),
             distance: dist,
             allowed,
+            allowedRadius,
             officeName: office.office_name,
           });
         } else {
           setGpsStatus({ lat: latitude.toFixed(6), lng: longitude.toFixed(6), accuracy: Math.round(accuracy || 0) });
         }
+        setCheckingGps(false);
       },
-      (err) => toast.error(err?.message || 'Could not read GPS location'),
-      { enableHighAccuracy: true, timeout: 10000 }
+      (err) => {
+        setGpsStatus({ error: err?.message || 'Location permission denied.' });
+        setCheckingGps(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
-  }, [selectedEmpId, store.assignments, store.offices]);
+  }, [selectedEmpId, store.assignments, store.offices, store.settings.default_office_radius_meters]);
+
+  useEffect(() => {
+    if (tab === 'mark' && store.settings.gps_verification_enabled) {
+      checkGpsLocation();
+    }
+  }, [tab, store.settings.gps_verification_enabled, checkGpsLocation]);
 
   const handleMarkAttendance = async (action) => {
     if (!selectedEmpId) {
@@ -189,9 +203,15 @@ export const AttendanceScreen = ({ user, refreshSignal }) => {
       toast.warning('Capture or upload a live face photo first');
       return;
     }
-    if (store.settings.gps_verification_enabled && gpsStatus && gpsStatus.allowed === false) {
-      toast.error(`Outside ${gpsStatus.officeName} geofence (${gpsStatus.distance}m away).`);
-      return;
+    if (store.settings.gps_verification_enabled) {
+      if (!gpsStatus || gpsStatus.error || gpsStatus.distance === undefined) {
+        toast.error(gpsStatus?.error || 'GPS location is required. Click Refresh GPS and allow location.');
+        return;
+      }
+      if (gpsStatus.allowed === false) {
+        toast.error(`Outside ${gpsStatus.officeName} geofence (${gpsStatus.distance}m away, max ${gpsStatus.allowedRadius}m).`);
+        return;
+      }
     }
 
     setMarking(true);
@@ -551,13 +571,27 @@ export const AttendanceScreen = ({ user, refreshSignal }) => {
             </View>
 
             <View style={{ marginTop: 14, gap: 8 }}>
-              <Btn label="Check GPS Geofence" icon="map-pin" kind="ghost" onPress={checkGpsLocation} />
-              {gpsStatus ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <Text style={s.label}>
+                  GPS GEOFENCING ({store.settings.gps_verification_enabled ? `ENFORCED · ${store.settings.default_office_radius_meters || 50}m` : 'OPTIONAL'})
+                </Text>
+                <Btn
+                  label={checkingGps ? 'Checking…' : 'Refresh GPS'}
+                  icon="map-pin"
+                  kind="ghost"
+                  onPress={checkGpsLocation}
+                  loading={checkingGps}
+                  disabled={checkingGps}
+                />
+              </View>
+              {gpsStatus?.error ? (
+                <Note tone="error" text={gpsStatus.error} />
+              ) : gpsStatus ? (
                 <Note
                   tone={gpsStatus.allowed === false ? 'error' : 'ok'}
                   text={
                     gpsStatus.officeName
-                      ? `${gpsStatus.officeName}: ${gpsStatus.distance}m away (${gpsStatus.allowed ? 'Inside radius' : 'Outside radius'})`
+                      ? `${gpsStatus.officeName}: ${gpsStatus.distance}m away / ${gpsStatus.allowedRadius}m max (${gpsStatus.allowed ? 'Inside geofence' : 'Outside geofence'})`
                       : `GPS: ${gpsStatus.lat}, ${gpsStatus.lng} (±${gpsStatus.accuracy}m)`
                   }
                 />
@@ -706,7 +740,22 @@ export const AttendanceScreen = ({ user, refreshSignal }) => {
       {!loading && tab === 'setup' ? (
         <View style={{ gap: 14 }}>
           <View style={s.card}>
-            <Text style={s.cardTitle}>Office Locations (Geofencing)</Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <Text style={s.cardTitle}>Office Locations (Geofencing)</Text>
+              <TouchableOpacity
+                style={[s.badge, { backgroundColor: store.settings.gps_verification_enabled ? '#d1fae5' : '#f1f5f9', paddingVertical: 6, paddingHorizontal: 12 }]}
+                onPress={() =>
+                  updateStore((prev) => ({
+                    ...prev,
+                    settings: { ...prev.settings, gps_verification_enabled: !prev.settings.gps_verification_enabled },
+                  }))
+                }
+              >
+                <Text style={[s.badgeText, { color: store.settings.gps_verification_enabled ? '#047857' : '#475569' }]}>
+                  GPS Enforcement: {store.settings.gps_verification_enabled ? 'ON (50m)' : 'OFF'}
+                </Text>
+              </TouchableOpacity>
+            </View>
             {store.offices.map((o) => (
               <View key={o.id} style={s.tr}>
                 <View style={{ flex: 1 }}>

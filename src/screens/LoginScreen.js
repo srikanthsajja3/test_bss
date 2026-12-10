@@ -9,13 +9,16 @@ import {
   useWindowDimensions,
   ScrollView,
   ImageBackground,
+  Image,
   Platform,
 } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { OneBssApi, setApiConfig } from '../services/oneBssApi';
+import { GsrApi } from '../services/gsrApi';
 import { toast } from '../components/toast/toast';
 import ShapeGrid from '../components/login/ShapeGrid';
+import { AttendanceCameraCapture } from '../components/attendance/AttendanceCameraModal';
 
 export const LoginScreen = ({ onLoginSuccess }) => {
   const { width } = useWindowDimensions();
@@ -28,7 +31,70 @@ export const LoginScreen = ({ onLoginSuccess }) => {
   const [errorMsg, setErrorMsg] = useState('');
   const [focus, setFocus] = useState('');
 
+  // Staff Face Enrollment (first login) & Face Verification (subsequent logins)
+  const [pendingStaffSession, setPendingStaffSession] = useState(null); // { userObj, empId, staffName, mode: 'enroll' | 'verify' }
+  const [faceBusy, setFaceBusy] = useState(false);
+  const [faceError, setFaceError] = useState('');
+  const [enrollImages, setEnrollImages] = useState([]);
+  const [verifyPreview, setVerifyPreview] = useState('');
+
   const passwordRef = useRef(null);
+
+  const completeStaffLogin = (session) => {
+    setApiConfig(undefined, session.userObj.token);
+    toast.success(`Welcome back, ${session.staffName}!`);
+    onLoginSuccess(session.userObj);
+  };
+
+  const handleEnrollAndLogin = async () => {
+    if (!pendingStaffSession || !enrollImages.length) return;
+    setFaceBusy(true);
+    setFaceError('');
+    const res = await GsrApi.registerFace(
+      pendingStaffSession.empId,
+      pendingStaffSession.staffName,
+      enrollImages
+    );
+    setFaceBusy(false);
+    if (!res.ok) {
+      const msg = res?.data?.detail || res?.data?.message || 'Face enrollment failed. Please try clearer photos.';
+      setFaceError(msg);
+      toast.error(msg);
+      return;
+    }
+    toast.success(`Face enrolled (${res.data?.registered_angles ?? enrollImages.length} angle(s))!`);
+    completeStaffLogin(pendingStaffSession);
+  };
+
+  const handleVerifyCapture = async (dataUrl) => {
+    if (!pendingStaffSession || !dataUrl) return;
+    setVerifyPreview(dataUrl);
+    setFaceBusy(true);
+    setFaceError('');
+    const res = await GsrApi.verifyFace(pendingStaffSession.empId, dataUrl);
+    setFaceBusy(false);
+    if (!res.ok && res.status !== 200) {
+      const msg = res?.data?.detail || res?.data?.message || 'Face verification failed';
+      setFaceError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (res.data?.match) {
+      toast.success(res.data.reason || 'Biometric Face Verified!');
+      completeStaffLogin(pendingStaffSession);
+    } else {
+      const msg = res.data?.reason || 'Face did not match. Please try again.';
+      setFaceError(msg);
+      toast.warning(msg);
+    }
+  };
+
+  const cancelFaceStep = () => {
+    setPendingStaffSession(null);
+    setFaceError('');
+    setEnrollImages([]);
+    setVerifyPreview('');
+  };
 
   const handleLogin = async () => {
     if (loading) return; // Enter pressed again while signing in
@@ -83,14 +149,11 @@ export const LoginScreen = ({ onLoginSuccess }) => {
         setLoading(false);
         return;
       }
-      setApiConfig(undefined, token);
       const partnerName = decoded?.partner_name || decoded?.username || u;
       // staff login (office_staff): works as its partner, limited by its role's permissions
       const staff = decoded?.staff_id && data.staff ? { ...data.staff, staff_id: decoded.staff_id } : null;
 
-      toast.success(`Welcome back, ${staff ? staff.staff_name : partnerName}!`);
-
-      onLoginSuccess({
+      const userObj = {
         username: u,
         role: role,
         partner_name: partnerName,
@@ -101,7 +164,31 @@ export const LoginScreen = ({ onLoginSuccess }) => {
         ...(staff ? { staff } : {}),
         // a new operator waits for the super admin / Super Distributor review
         ...(data.review_status === 'pending' && !staff ? { review: 'pending' } : {}),
-      });
+      };
+
+      // Staff login: first time -> Face Enrollment; subsequent logins -> Face Verification
+      if (staff) {
+        const empId = u || `STAFF-${staff.staff_id}`;
+        const stRes = await GsrApi.getFaceStatus(empId);
+        if (stRes.ok) {
+          setPendingStaffSession({
+            userObj,
+            empId,
+            staffName: staff.staff_name || partnerName,
+            mode: stRes.data?.registered ? 'verify' : 'enroll',
+          });
+          setFaceError('');
+          setEnrollImages([]);
+          setVerifyPreview('');
+          setLoading(false);
+          return;
+        }
+        toast.info('Face recognition server unreachable — signed in with password.');
+      }
+
+      setApiConfig(undefined, token);
+      toast.success(`Welcome back, ${staff ? staff.staff_name : partnerName}!`);
+      onLoginSuccess(userObj);
     } catch (e) {
       toast.error('Invalid username or password. Authentication failed.');
       setErrorMsg('❌ Invalid username or password. Authentication failed.');
@@ -109,6 +196,98 @@ export const LoginScreen = ({ onLoginSuccess }) => {
       setLoading(false);
     }
   };
+
+  const faceStepCard = pendingStaffSession ? (
+    <View style={[styles.loginCard, isMobile && styles.loginCardMobile]}>
+      <View style={styles.cardHead}>
+        <View style={styles.logoBadge}>
+          <Feather name={pendingStaffSession.mode === 'enroll' ? 'user-plus' : 'camera'} size={28} color={COLORS.primary} />
+        </View>
+        <Text style={styles.cardTitle}>
+          {pendingStaffSession.mode === 'enroll' ? 'First-Time Face Enrollment' : 'Face Verification'}
+        </Text>
+        <Text style={styles.cardSubtitle}>
+          {pendingStaffSession.mode === 'enroll'
+            ? `Hi ${pendingStaffSession.staffName} — capture 1 to 5 clear photos to enroll your face (${pendingStaffSession.empId}). Next time you will verify with your face.`
+            : `Hi ${pendingStaffSession.staffName} — capture or upload your live photo to sign in (${pendingStaffSession.empId}).`}
+        </Text>
+      </View>
+
+      {faceError ? (
+        <View style={styles.errorBox}>
+          <Feather name="alert-circle" size={14} color={COLORS.accentRose} />
+          <Text style={styles.errorText}>{faceError}</Text>
+        </View>
+      ) : null}
+
+      <AttendanceCameraCapture
+        multiple={pendingStaffSession.mode === 'enroll'}
+        maxCount={5}
+        currentCount={enrollImages.length}
+        busy={faceBusy}
+        autoStart={true}
+        onCapture={(payload) => {
+          if (pendingStaffSession.mode === 'enroll') {
+            setEnrollImages((prev) => [...prev, ...payload].slice(0, 5));
+            setFaceError('');
+          } else {
+            handleVerifyCapture(payload);
+          }
+        }}
+      />
+
+      {pendingStaffSession.mode === 'enroll' ? (
+        <View style={{ marginTop: 12, gap: 10 }}>
+          {enrollImages.length > 0 ? (
+            <View style={styles.thumbRow}>
+              {enrollImages.map((u, idx) => (
+                <View key={idx} style={styles.thumbWrap}>
+                  <Image source={{ uri: u }} style={{ width: '100%', height: '100%' }} />
+                  <TouchableOpacity
+                    style={styles.thumbRemove}
+                    onPress={() => setEnrollImages((p) => p.filter((_, i) => i !== idx))}
+                    disabled={faceBusy}
+                  >
+                    <Feather name="x" size={11} color="#ffffff" />
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </View>
+          ) : null}
+
+          <TouchableOpacity
+            style={[styles.submitBtn, (faceBusy || enrollImages.length === 0) && styles.submitBtnDisabled]}
+            onPress={handleEnrollAndLogin}
+            disabled={faceBusy || enrollImages.length === 0}
+          >
+            {faceBusy ? (
+              <ActivityIndicator size="small" color="#ffffff" />
+            ) : (
+              <>
+                <Feather name="check-circle" size={16} color="#ffffff" />
+                <Text style={styles.submitBtnText}>Enroll & Sign In ({enrollImages.length}/5)</Text>
+              </>
+            )}
+          </TouchableOpacity>
+        </View>
+      ) : verifyPreview ? (
+        <View style={styles.verifyRow}>
+          <Image source={{ uri: verifyPreview }} style={styles.verifyThumb} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 12.5, fontWeight: '700', color: COLORS.textMain }}>
+              {faceBusy ? 'Verifying your face…' : 'Last captured photo'}
+            </Text>
+            {faceBusy ? <ActivityIndicator size="small" color={COLORS.primary} style={{ alignSelf: 'flex-start', marginTop: 6 }} /> : null}
+          </View>
+        </View>
+      ) : null}
+
+      <TouchableOpacity style={styles.backLoginBtn} onPress={cancelFaceStep} disabled={faceBusy}>
+        <Feather name="arrow-left" size={14} color="#64748b" />
+        <Text style={styles.backLoginText}>Back to Login</Text>
+      </TouchableOpacity>
+    </View>
+  ) : null;
 
   const form = (
     <View style={[styles.loginCard, isMobile && styles.loginCardMobile]}>
@@ -201,7 +380,7 @@ export const LoginScreen = ({ onLoginSuccess }) => {
       {LOGIN_BG ? <View style={styles.photoShade} pointerEvents="none" /> : null}
       <ScrollView style={{ flex: 1 }} contentContainerStyle={[styles.scrollContent, isMobile && { padding: 16 }]} keyboardShouldPersistTaps="handled">
         <View style={[styles.shell, { justifyContent: 'center' }, isMobile && styles.shellMobile]}>
-          {form}
+          {pendingStaffSession ? faceStepCard : form}
         </View>
       </ScrollView>
     </View>
@@ -306,4 +485,11 @@ const styles = StyleSheet.create({
   secureRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 18 },
   secureText: { fontSize: 11, color: COLORS.textMuted },
   footer: { marginTop: 28, fontSize: 11, color: 'rgba(203,213,225,0.55)', textAlign: 'center' },
+  thumbRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  thumbWrap: { position: 'relative', width: 64, height: 64, borderRadius: 8, overflow: 'hidden', borderWidth: 1, borderColor: '#cbd5e1' },
+  thumbRemove: { position: 'absolute', top: 2, right: 2, width: 18, height: 18, borderRadius: 9, backgroundColor: 'rgba(15,23,42,0.75)', alignItems: 'center', justifyContent: 'center' },
+  verifyRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12, padding: 10, borderRadius: 10, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0' },
+  verifyThumb: { width: 56, height: 56, borderRadius: 8, backgroundColor: '#e2e8f0' },
+  backLoginBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 14, paddingVertical: 8 },
+  backLoginText: { fontSize: 12.5, fontWeight: '700', color: '#64748b' },
 });
