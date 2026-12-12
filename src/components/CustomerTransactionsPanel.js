@@ -94,6 +94,12 @@ export const CustomerTransactionsPanel = ({ internetId }) => {
                 <Text style={s.rowSub} numberOfLines={1}>
                   {formatApiDate(r.ts)} · {sv.label}{acc ? ` · ${acc}` : ''}{r.by ? ` · by ${r.by}` : ''}
                 </Text>
+                {(r.provider || []).map((pv) => (
+                  // the provider's invoice / reference number and its message
+                  <Text key={pv.part} style={s.provLine} numberOfLines={2}>
+                    {pv.part}: Ref {pv.ref}{pv.message ? ` · ${pv.message}` : ''}
+                  </Text>
+                ))}
                 {r.parts.length ? (
                   <View style={s.partsBtn}>
                     <Text style={s.partsBtnText}>{r.parts.length} parts</Text>
@@ -137,6 +143,7 @@ const s = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
   headIcon: { width: 34, height: 34, borderRadius: 9, backgroundColor: '#ccfbf1', alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 15, fontWeight: '700', color: '#0f172a' },
+  provLine: { fontSize: 11.5, color: '#475569', marginTop: 2 },
   sub: { fontSize: 12, color: '#64748b', marginTop: 1 },
   stats: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12, marginBottom: 4 },
   stat: { flexGrow: 1, minWidth: 120, padding: 10, borderRadius: 10, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#eef2f7' },

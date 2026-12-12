@@ -2962,11 +2962,21 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     const hasOwn = (a) => !!(a?.kyc || a?.kyc_photo_url || a?.kyc_xml_url || a?.kyc_pdf_url || a?.kyc_id_front_url);
     const otherAccountKyc = (activeCustomer?.internet_accounts || []).some((a) => a !== currentInternetAccount && hasOwn(a));
     const useCustomerKyc = !hasOwn(currentInternetAccount) && !otherAccountKyc;
+    // the last Aadhaar check did not reach RADIUS (its flag failed / pending): its name / photo are
+    // not shown as the account holder's until it does (Retry)
+    const kycNotAccepted = !!currentInternetAccount && !!acctKyc && !['done', 'skipped'].includes(String(acctKyc.radius?.flag || ''));
     const accountPhoto = currentInternetAccount
-      ? (own.kyc_photo_url || acctKyc?.photo_url || (useCustomerKyc ? activeCustomer?.profile_image : null))
+      ? (kycNotAccepted ? null : (own.kyc_photo_url || acctKyc?.photo_url || (useCustomerKyc ? activeCustomer?.profile_image : null)))
       : activeCustomer?.profile_image;
-    const accountPersonName = (currentInternetAccount && (own.kyc_name || acctKyc?.full_name || currentInternetAccount.account_name))
+    const accountPersonName = (currentInternetAccount && (kycNotAccepted
+      ? currentInternetAccount.account_name
+      : (own.kyc_name || acctKyc?.full_name || currentInternetAccount.account_name)))
       || activeSubProfile.full_name || activeSubProfile.name;
+    // verified, but the Aadhaar name shares no word with the name RADIUS has on the account
+    const nameWords = (n) => String(n || '').toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter((w) => w.length > 1);
+    const radiusName = currentInternetAccount?.account_name || '';
+    const nameMismatch = !!currentInternetAccount && !kycNotAccepted && !!radiusName && !!accountPersonName
+      && nameWords(radiusName).length > 0 && !nameWords(accountPersonName).some((w) => nameWords(radiusName).includes(w));
     const accountDocsCustomer = !currentInternetAccount ? activeCustomer : {
       ...(activeCustomer || {}),
       aadhar_verified: isAadhaarVerified(currentInternetAccount),
@@ -3295,7 +3305,10 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
 
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Text style={{ fontSize: 12, color: '#64748b' }}>Customer</Text>
-                <Text style={{ fontSize: 13, fontWeight: '600', color: '#000000' }}>{accountPersonName || '—'}</Text>
+                <View style={{ alignItems: 'flex-end', flexShrink: 1 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '600', color: '#000000' }}>{accountPersonName || '—'}</Text>
+                  {nameMismatch ? <Text style={{ fontSize: 11, color: '#b45309' }}>RADIUS name: {radiusName}</Text> : null}
+                </View>
               </View>
 
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -3341,10 +3354,11 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
               </View>
 
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={{ fontSize: 12, color: '#64748b' }}>Aadhaar verified on</Text>
-                <Text style={{ fontSize: 12, fontWeight: '500', color: '#000000' }}>
-                  {formatApiDate(currentInternetAccount?.aadhar_verified_at)}
-                  {currentInternetAccount?.kyc?.masked_aadhaar ? ` · ${currentInternetAccount.kyc.masked_aadhaar}` : ''}
+                <Text style={{ fontSize: 12, color: '#64748b' }}>{kycNotAccepted ? 'Aadhaar check (not sent to RADIUS)' : 'Aadhaar verified on'}</Text>
+                <Text style={{ fontSize: 12, fontWeight: '500', color: kycNotAccepted ? '#b45309' : '#000000', flexShrink: 1, textAlign: 'right' }}>
+                  {kycNotAccepted
+                    ? `${formatApiDate(acctKyc.created_at)} · ${acctKyc.masked_aadhaar || ''}${acctKyc.full_name ? ` · ${acctKyc.full_name}` : ''}${acctKyc.radius?.error ? ` · RADIUS: ${acctKyc.radius.error}` : ''}`
+                    : `${formatApiDate(currentInternetAccount?.aadhar_verified_at || acctKyc?.created_at)}${currentInternetAccount?.kyc?.masked_aadhaar ? ` · ${currentInternetAccount.kyc.masked_aadhaar}` : ''}`}
                 </Text>
               </View>
             </View>

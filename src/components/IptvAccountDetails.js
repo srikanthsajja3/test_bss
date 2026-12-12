@@ -119,7 +119,13 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
 
   const normalised = normaliseIptvAccount(account, accountIndex);
   const rechargeType = defaultRechargeType(normalised);
-  const name = pick(customer.full_name, [customer.first_name, customer.last_name].filter(Boolean).join(' ')) || '—';
+  const custName = pick(customer.full_name, [customer.first_name, customer.last_name].filter(Boolean).join(' ')) || '';
+  // the name Pioneer has for this IPTV account (IPTV sync, iptv_users.pioneer_name); the customer
+  // record can carry another person's name (e.g. the internet account's Aadhaar verification)
+  const pioneerName = clean(account?.pioneer_name);
+  const words = (n) => String(n || '').toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter((w) => w.length > 1);
+  const samePerson = !pioneerName || !custName || words(pioneerName).some((w) => words(custName).includes(w));
+  const name = pioneerName || custName || '—';
   const mobile = clean(account?.iptv_mobile) || clean(customer.mobile); // the number Pioneer knows this STB by
   const sts = pick(account.sts, account.status) || 'Unknown';
   const stsStyle = statusStyle(sts);
@@ -128,7 +134,8 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
   const hint = expiryHint(expiryValue);
   const userType = pick(account.user_type, account.customer_type, customer.customer_type, customer.internet_accounts?.[0]?.customer_type);
   const autoRenew = String(account.auto_renew) === '1';
-  const photo = fixDocUrl(clean(customer.profile_image));
+  // the customer's photo only when it is the same person Pioneer has
+  const photo = samePerson ? fixDocUrl(clean(customer.profile_image)) : null;
   const stbNo = pick(account.stb_box, account.stb_no);
   const vcNo = pick(account.smartcard, account.vc_number);
   const stbId = pick(account.pioneer_stb_id, account.id);
@@ -287,6 +294,7 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
               <View style={styles.custLine}>
                 <Feather name="user" size={13} color="#64748b" />
                 <Text style={styles.custName} numberOfLines={1}>{name}</Text>
+                {!samePerson ? <Text style={{ fontSize: 11, color: '#b45309' }} numberOfLines={1}>(customer: {custName})</Text> : null}
                 {mobile ? (
                   <>
                     <Text style={styles.dotSep}>·</Text>

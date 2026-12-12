@@ -403,6 +403,9 @@ export const RenewalsView = ({ refreshSignal, showOperator = true, pickPartner =
                   <View style={{ flex: 2.2, paddingRight: 8 }}>
                     <Text style={s.tdStrong} numberOfLines={2}>{r.plan}</Text>
                     <Text style={[s.tag, { color: sv.color, backgroundColor: sv.bg, marginTop: 3 }]}>{sv.label}</Text>
+                    {(r.provider || []).map((pv) => (
+                      <Text key={pv.part} style={s.tdSub} numberOfLines={2}>{pv.part}: Ref {pv.ref}{pv.message ? ` · ${pv.message}` : ''}</Text>
+                    ))}
                   </View>
                   <Text style={[s.td, s.num, { flex: 0.5 }]}>{r.days || ''}</Text>
                   <View style={{ flex: 1, alignItems: 'flex-end' }}>

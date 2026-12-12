@@ -552,12 +552,11 @@ export const AccountCardsStrip = ({ customer, active, onSelect, onAllAccounts, c
             const combo = a.link === 'combo';
             if (!combo) return null;
             return (
-              <View key={a.key} style={styles.stripLink} accessibilityLabel={combo ? `Combo ${a.combo || ''}` : 'Bound to this internet account'}>
-                {/* combo: renewed together with a combo; bound: the IPTV / OTT follows this internet account */}
-                <View style={[styles.stripLinkChip, combo ? { backgroundColor: '#fdf2f8', borderColor: '#fbcfe8' } : { backgroundColor: '#f1f5f9', borderColor: '#cbd5e1' }]}
-                  title={combo ? `On combo ${a.combo || ''}` : 'Bound: recharged with this internet account (not a combo)'}>
-                  <Feather name={combo ? 'layers' : 'link'} size={11} color={combo ? '#be185d' : '#475569'} />
-                  <Text style={[styles.stripLinkChipText, { color: combo ? '#be185d' : '#475569' }]}>{combo ? 'Combo' : 'Bound'}</Text>
+              <View key={a.key} style={styles.stripLink} accessibilityLabel={`Combo ${a.combo || ''}`}>
+                {/* combo: a connector between the internet card and its IPTV / OTT card (renewed together) */}
+                <View style={styles.stripLinkLine} />
+                <View style={styles.stripLinkDot} title={`Combo${a.combo ? `: ${a.combo}` : ''} - renewed together`}>
+                  <Feather name="link-2" size={12} color="#be185d" />
                 </View>
               </View>
             );
@@ -1595,8 +1594,10 @@ const styles = StyleSheet.create({
   stripAllText: { fontSize: 12, fontWeight: '700', color: '#0f766e' },
   stripRow: { gap: 10, paddingHorizontal: 12, paddingBottom: 10 },
   // two linked cards touch; the chain sits on the seam between them
-  stripLink: { width: 0, marginHorizontal: -10, alignSelf: 'stretch', position: 'relative', zIndex: 5, overflow: 'visible' },
-  stripLinkChip: { position: 'absolute', left: -26, top: '50%', marginTop: -10, height: 20, paddingHorizontal: 5, borderRadius: 10, borderWidth: 1, flexDirection: 'row', alignItems: 'center', gap: 3 },
+  // combo connector: a short pink line joining the two cards with a round link icon on it
+  stripLink: { width: 28, marginHorizontal: -10, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', zIndex: 2 },
+  stripLinkLine: { position: 'absolute', left: 0, right: 0, top: '50%', height: 2, marginTop: -1, backgroundColor: '#f9a8d4' },
+  stripLinkDot: { width: 24, height: 24, borderRadius: 12, borderWidth: 1.5, borderColor: '#f9a8d4', backgroundColor: '#fdf2f8', alignItems: 'center', justifyContent: 'center' },
   stripLinkChipText: { fontSize: 9.5, fontWeight: '800', letterSpacing: 0.2 },
   stripLinkBadge: { position: 'absolute', left: -12, top: '50%', marginTop: -12, width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
   stripScroll: { scrollbarWidth: 'thin', scrollbarColor: '#cbd5e1 transparent' },
