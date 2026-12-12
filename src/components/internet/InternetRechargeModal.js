@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
 import { COLORS } from '../../constants/theme';
 import { OneBssApi } from '../../services/oneBssApi';
 import { ModalShell, Btn, KV, Note, SearchSelect } from './shared';
+import { NoCancelNote } from '../BilingualNote';
 import { formatApiDate } from '../CustomerAccountsOverview';
 import { confirmDialog } from '../confirm/confirmDialog';
 
@@ -49,7 +50,7 @@ export const filterMappedPlans = (plans) =>
  *  Renewal of a running account with ANOTHER package (or its package is not in our BSS) is BOOKED:
  *  paid now, it starts when the current package expires (RADIUS renews it at that moment).
  */
-export const InternetRechargeModal = ({ visible, inline = false, onClose, account, advance, onConfirm, renewalOnly = false, onChangePlan = null }) => {
+export const InternetRechargeModal = ({ visible, inline = false, onClose, account, advance, onConfirm, renewalOnly = false, onChangePlan = null, presetSubPlanId = null, presetPlanId = null }) => {
   const [plans, setPlans] = useState([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -83,7 +84,18 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
         // Pre-select the account's current package / sub-plan if it is mapped
         const curPlan = mapped.find((p) => String(p.plan_id) === String(account.package_id));
         const curSub = curPlan?.subplans.find((sp) => String(sp.sub_plan_id) === String(account.subplan_id));
-        if (curPlan && curSub) {
+        // a sub plan of the same package chosen in Renewal (e.g. 3 months)
+        const prePlan = presetPlanId ? mapped.find((p) => String(p.plan_id) === String(presetPlanId)) : curPlan;
+        const preset = presetSubPlanId ? prePlan?.subplans.find((sp) => String(sp.sub_plan_id) === String(presetSubPlanId)) : null;
+        if (presetPlanId && prePlan && preset) {
+          // another package chosen in Renewal (the current one is not in the plan list)
+          if (!curPlan || !curSub) setCurrentNotMapped(true);
+          setPlanId(prePlan.plan_id);
+          setSubPlanId(preset.sub_plan_id);
+        } else if (curPlan && preset) {
+          setPlanId(curPlan.plan_id);
+          setSubPlanId(preset.sub_plan_id);
+        } else if (curPlan && curSub) {
           setPlanId(curPlan.plan_id);
           setSubPlanId(curSub.sub_plan_id);
         } else {
@@ -101,7 +113,7 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
     return () => {
       cancelled = true;
     };
-  }, [visible, account?.internet_id, account?.partner_id]);
+  }, [visible, account?.internet_id, account?.partner_id, presetSubPlanId, presetPlanId]);
 
   const selectedPlan = useMemo(() => plans.find((p) => p.plan_id === planId) || null, [plans, planId]);
   const selectedSub = useMemo(() => selectedPlan?.subplans.find((sp) => sp.sub_plan_id === subPlanId) || null, [selectedPlan, subPlanId]);
@@ -117,15 +129,22 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
 
   const confirm = async () => {
     if (!selectedPlan || !selectedSub || submitting) return;
+    const when = formatApiDate(account.expiration);
     const ok0 = await confirmDialog({
-      title: booking ? 'Renew with this package?' : advance && !isChange ? 'Renew this internet account?' : 'Recharge this internet account?',
-      description: booking
-        ? `The amount is debited now. The new package starts when the current one ends (${formatApiDate(account.expiration)}).`
-        : 'The amount is debited from the wallet as soon as you continue.',
+      title: booking ? 'Schedule this renewal?' : advance && !isChange ? 'Renew this internet account?' : 'Recharge this internet account?',
+      description: booking ? null : 'The amount is debited from the wallet as soon as you continue.',
       lines: [['Account', account.username || `Internet #${account.internet_id}`], ['Plan', `${selectedPlan.plan_name} · ${selectedSub.sub_plan_name}`],
+              ...(booking ? [['Starts', when]] : []),
               ['Amount', money(selectedSub.mapped_price ?? selectedSub.base_price)]],
-      confirmLabel: booking ? 'Yes, renew' : advance && !isChange ? 'Yes, renew' : 'Yes, recharge',
+      // a booking: said plainly, in English and Telugu - it can't be undone
+      notes: null,
+      altLabel: null,
+      confirmLabel: booking ? 'Schedule renewal' : advance && !isChange ? 'Yes, renew' : 'Yes, recharge',
     });
+    if (ok0 === 'alt') {
+      onChangePlan(account);
+      return;
+    }
     if (!ok0) return;
     setSubmitting(true);
     try {
@@ -241,6 +260,7 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
           </>)}
         </>
       )}
+      <NoCancelNote />
     </ModalShell>
   );
 };

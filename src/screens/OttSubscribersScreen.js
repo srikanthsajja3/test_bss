@@ -308,6 +308,7 @@ export const OttSubscribersScreen = ({ user, refreshSignal = 0, initialRange = '
                       accent={OTT}
                       status={{ label, bg: b.bg, fg: b.fg }}
                       onOpen={r.cust_id ? () => open(r) : undefined}
+                      onRecharge={r.cust_id ? () => { if (typeof window !== 'undefined') window.location.hash = `customers?sub_id=${r.cust_id}&open=int_first&from=ott&recharge=ott_${r.ott_id}`; } : undefined}
                       openLabel="View"
                       cells={[
                         { label: 'Plan', value: r.package_name, sub: r.subplan_name || null },

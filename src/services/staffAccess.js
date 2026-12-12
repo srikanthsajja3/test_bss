@@ -87,7 +87,7 @@ const TAB_NEEDS = {
 
 const isSuperRole = (user) => String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') === 'superadmin';
 // pages only the super admin (and its staff) may open
-const SUPER_ONLY_TABS = ['login_domains', 'auth_logs'];
+const SUPER_ONLY_TABS = ['login_domains', 'auth_logs', 'updates'];
 
 export const tabAllowed = (user, tab) => {
   if (SUPER_ONLY_TABS.includes(tab) && !isSuperRole(user)) return false;

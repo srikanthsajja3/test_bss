@@ -15,6 +15,7 @@ import {
 } from '../services/razorpayService';
 import { parseApiDate, formatApiDate } from '../components/CustomerAccountsOverview';
 import { can } from '../services/staffAccess';
+import { StatementView } from '../components/reports/FinanceReports';
 
 /**
  * Operator › Wallet: add money (top) and every wallet transaction (below).
@@ -70,6 +71,8 @@ export const WalletScreen = ({ user, refreshSignal, resumeTxnid = null, resumeGa
   const isMobile = width < 768;
   const wide = width >= 1100;
   const partnerId = user?.partner_id;
+  // operators: the Transactions tab is the wallet statement (as Sidebar > Transactions shows it)
+  const isOperator = String(user?.role || '').toLowerCase() === 'operator';
 
   // ---- balance + add money ----
   const [balance, setBalance] = useState(null); // total of all wallets
@@ -574,6 +577,7 @@ export const WalletScreen = ({ user, refreshSignal, resumeTxnid = null, resumeGa
               </TouchableOpacity>
             ))}
           </View>
+          {isOperator && tab === 'ledger' ? null : (
           <View style={[{ flexDirection: 'row', gap: 8, alignItems: 'center' }, isMobile && { flexWrap: 'wrap' }]}>
             {tab === 'ledger' && split ? (
               <View style={s.seg}>
@@ -622,7 +626,14 @@ export const WalletScreen = ({ user, refreshSignal, resumeTxnid = null, resumeGa
               {search ? <TouchableOpacity onPress={() => { setSearch(''); setQuery(''); setPage(1); }}><Feather name="x" size={14} color="#94a3b8" /></TouchableOpacity> : null}
             </View>
           </View>
+          )}
         </View>
+
+        {isOperator && tab === 'ledger' ? (
+          <View style={{ paddingHorizontal: isMobile ? 8 : 16, paddingBottom: 16 }}>
+            <StatementView refreshSignal={refreshSignal} title="Wallet statement" />
+          </View>
+        ) : (<>
 
         {!isMobile && tab === 'ledger' ? (
           <View style={[s.row, s.headRow]}>
@@ -652,6 +663,7 @@ export const WalletScreen = ({ user, refreshSignal, resumeTxnid = null, resumeGa
             </View>
           </View>
         ) : null}
+        </>)}
       </View>
     </ScrollView>
   );

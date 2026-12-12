@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Modal, Image, ActivityIndicator, useWindowDimensions, TextInput, Platform } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { toast } from './toast/toast';
@@ -100,7 +100,7 @@ const InfoRow = ({ label, value, children, copy }) => (
  *  onChangeBranch()  "Change" next to Branch (operator has 2+ IPTV branches)
  *  readOnly      admins: no recharge / rename
  */
-export const IptvAccountDetails = ({ customer, account, accountIndex, operatorName, onBack, onOpenRecharge, onCancelRecharge, onSync, onComboRecharge, onDeviceNameSaved, onChangeMobile = null, onChangeBranch = null, onRefresh = null, canChangeStb = false, stbPending = null, onStbReplaced = null, onRefreshAll = null, canRecharge = true, readOnly = false, canRename = true, backLabel = 'Back to Accounts', topSlot = null, bottomSlot = null }) => {
+export const IptvAccountDetails = ({ customer, account, accountIndex, operatorName, onBack, onOpenRecharge, onCancelRecharge, onSync, onComboRecharge, onDeviceNameSaved, onChangeMobile = null, onChangeBranch = null, onRefresh = null, canChangeStb = false, stbPending = null, onStbReplaced = null, onRefreshAll = null, canRecharge = true, rechargeHere = false, readOnly = false, canRename = true, backLabel = 'Back to Accounts', topSlot = null, bottomSlot = null }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
   const [infoOpen, setInfoOpen] = useState(false);
@@ -120,7 +120,7 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
   const normalised = normaliseIptvAccount(account, accountIndex);
   const rechargeType = defaultRechargeType(normalised);
   const name = pick(customer.full_name, [customer.first_name, customer.last_name].filter(Boolean).join(' ')) || '—';
-  const mobile = clean(customer.mobile);
+  const mobile = clean(account?.iptv_mobile) || clean(customer.mobile); // the number Pioneer knows this STB by
   const sts = pick(account.sts, account.status) || 'Unknown';
   const stsStyle = statusStyle(sts);
   // paid-till date (expected expiry) is what the operator / customer sees; Pioneer's real expiry below it
@@ -166,15 +166,29 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
   // ---- what can be done (one place, in order of importance)
   const showRecheck = !readOnly && !account?.removed && !!account?.open_recharge;
   const showCancel = showRecheck && !!onCancelRecharge;
-  const showRecharge = !(readOnly || account?.removed || account?.open_recharge || account?.combo_lock || !account?.solo_recharge || account?.internet_id || !onOpenRecharge || !canRecharge);
+  // on a combo whose STB part has ended: renewed on its own (it is taken off the combo first)
+  const offCombo = !!account?.combo_lock && !!account?.combo_own_expired;
+  const showRecharge = !(readOnly || account?.removed || account?.open_recharge || !onOpenRecharge || !canRecharge)
+    // sold on its own, bound to an internet account, or opened from an internet account's Recharge
+    && (offCombo || (!account?.combo_lock && (account?.solo_recharge || account?.internet_id || rechargeHere)));
   const showMove = !readOnly && !!account?.removed;
-  const stbAction = !readOnly && canChangeStb && !catchingUp && !account?.removed && !account?.stb_job && hasBox ? (running ? 'replace' : 'remove') : null;
+  // Replace / Remove by the STB's expiry AT IPTV only (a recharge waiting at IPTV doesn't make the box replaceable)
+  const liveAtIptv = !!(parseApiDate(account?.expriration) && parseApiDate(account.expriration).getTime() > Date.now());
+  const stbAction = !readOnly && canChangeStb && !catchingUp && !account?.removed && !account?.stb_job && hasBox ? (liveAtIptv ? 'replace' : 'remove') : null;
   const hasActions = showRecheck || showRecharge || showMove || !!stbAction;
 
   // ---- notes under the actions
   const comboNote = !readOnly && !account?.removed && account?.combo_lock && !account?.open_recharge;
-  const viaInternetNote = !(readOnly || account?.removed || account?.open_recharge || account?.combo_lock || (account?.solo_recharge && !account?.internet_id));
+  const viaInternetNote = !showRecharge && !(readOnly || account?.removed || account?.open_recharge || account?.combo_lock || (account?.solo_recharge && !account?.internet_id));
+  const offNet = offCombo ? (customer?.internet_accounts || []).find((a) => String(a.internet_id) === String(account?.internet_id || account?.combo_lock?.internet_id)) : null;
   const paidNote = account?.paid_till && !account?.removed && !(parseApiDate(expiryValue) && parseApiDate(expiryValue) >= parseApiDate(account.paid_till));
+
+  // waiting at IPTV: check IPTV again every 2 minutes (quietly) until it shows on the STB
+  useEffect(() => {
+    if (!paidNote || !onSync || readOnly) return undefined;
+    const t = setInterval(() => { onSync(true); }, 120000);
+    return () => clearInterval(t);
+  }, [paidNote, account?.id, readOnly]);
 
   const hintBg = hint.color === '#047857' ? '#ecfdf5' : hint.color === '#dc2626' ? '#fef2f2' : hint.color === '#b45309' ? '#fffbeb' : '#f1f5f9';
 
@@ -379,7 +393,13 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
           {paidNote ? (
             <View style={[styles.comboNote, { backgroundColor: '#fffbeb', borderColor: '#fde68a' }]}>
               <Feather name="clock" size={13} color="#b45309" />
-              <Text style={[styles.comboNoteText, { color: '#92400e' }]}>Paid till {formatApiDate(account.paid_till)} - waiting at IPTV (renewal scheduled, shows on the STB once it is active).</Text>
+              <Text style={[styles.comboNoteText, { color: '#92400e', flex: 1 }]}>Paid till {formatApiDate(account.paid_till)} - waiting at IPTV.{onSync && !readOnly ? ' Checked again every 2 minutes.' : ''}</Text>
+              {onSync && !readOnly ? (
+                <TouchableOpacity onPress={doSync} disabled={syncing} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1, borderColor: '#fcd34d', backgroundColor: '#fff' }}>
+                  {syncing ? <ActivityIndicator size="small" color="#b45309" /> : <Feather name="refresh-cw" size={12} color="#b45309" />}
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#b45309' }}>Refresh</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           ) : null}
           {/* Replace STB in progress */}
@@ -389,7 +409,11 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
             // on a running combo: only Combo Recharge (same combo) until internet and IPTV have both expired
             <View style={styles.comboNote}>
               <Feather name="layers" size={13} color="#be185d" />
-              <Text style={styles.comboNoteText}>On combo "{account.combo_lock.combo_name}". Renew it from the internet account.</Text>
+              <Text style={styles.comboNoteText}>
+                {offCombo
+                  ? `Expired on combo "${account.combo_lock.combo_name}". Recharge IPTV renews it on its own and takes it off the combo${offNet ? ` (unbinds it from ${offNet.username})` : ''}.`
+                  : `On combo "${account.combo_lock.combo_name}". Renew it from the internet account.`}
+              </Text>
             </View>
           ) : null}
           {viaInternetNote ? (

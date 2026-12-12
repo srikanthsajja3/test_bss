@@ -4,6 +4,7 @@ import { Feather } from '@expo/vector-icons';
 import { toast } from '../toast/toast';
 import { OneBssApi } from '../../services/oneBssApi';
 import { ModalShell, Btn, Note, SearchSelect, planTags } from '../internet/shared';
+import { NoCancelNote } from '../BilingualNote';
 import { comboPlanName } from '../combo/comboGroups';
 import { formatApiDate } from '../CustomerAccountsOverview';
 import { AddonList } from '../combo/ComboRechargeModal';
@@ -29,7 +30,7 @@ const newRef = () => `cp${Date.now().toString(36)}${Math.random().toString(36).s
  * server quote for the chosen plan + add-ons (the same calculation the change itself uses).
  * Props: visible, onClose, account (raw internet account), onDone(), inline
  */
-export const ChangePlanModal = ({ visible, inline = false, onClose, account, onDone }) => {
+export const ChangePlanModal = ({ visible, inline = false, onClose, account, onDone, preset = null }) => {
   const { width } = useWindowDimensions();
   const wide = width >= 1000;
   const [data, setData] = useState(null);
@@ -128,6 +129,16 @@ export const ChangePlanModal = ({ visible, inline = false, onClose, account, onD
     return [...m.values()].map((g) => ({ ...g, subs: g.subs.sort((a, b) => a.validity - b.validity || a.price - b.price) }));
   }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
   const plan = plans.find((g) => g.key === planKey) || null;
+  // a plan chosen before (Renewal: a combo of another internet package) - chosen here once loaded
+  const presetDone = useRef(null);
+  useEffect(() => {
+    if (!preset || !data || presetDone.current === data) return;
+    presetDone.current = data;
+    const g = plans.find((x) => x.subs.some((o) => o.type === preset.type && String(o.id) === String(preset.id)));
+    const o = g ? g.subs.find((x) => x.type === preset.type && String(x.id) === String(preset.id)) : null;
+    if (g) setPlanKey(g.key);
+    if (o && !o.blocked_reason) choose(o);
+  }, [data, plans]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // add-ons (IPTV plans only): a pack repeating a channel of the DPO / FTA / another add-on can't be taken
   const addonPacks = useMemo(() => (data?.addons || []).filter((p) => p.type === addonTab), [data, addonTab]);
@@ -429,6 +440,7 @@ export const ChangePlanModal = ({ visible, inline = false, onClose, account, onD
           </View>
         </View>
       ) : null}
+      <NoCancelNote />
     </ModalShell>
   );
 };

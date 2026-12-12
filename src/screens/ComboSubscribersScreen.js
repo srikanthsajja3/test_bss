@@ -273,6 +273,7 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
                     accent={COMBO}
                     status={{ label: st.label, bg: st.bg, fg: st.fg }}
                     onOpen={r.cust_id ? () => open(r) : undefined}
+                    onRecharge={r.cust_id ? () => { if (typeof window !== 'undefined') window.location.hash = `customers?sub_id=${encodeURIComponent(r.cust_id)}&open=int_${encodeURIComponent(r.internet_id)}&from=combo&recharge=int_${encodeURIComponent(r.internet_id)}`; } : undefined}
                     openLabel="View"
                     cells={[
                       { label: 'Combo', value: r.plan_name || r.combo_name, sub: r.sub_name || null },

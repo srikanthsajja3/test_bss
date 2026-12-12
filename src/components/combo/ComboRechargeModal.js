@@ -4,6 +4,7 @@ import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../../constants/theme';
 import { OneBssApi } from '../../services/oneBssApi';
 import { ModalShell, Btn, KV, Note, isAadhaarVerified, aadhaarBlocksRecharge, isRadiusVerified, SearchSelect, planTags, SearchBox, matchesSearch, iptvLabel } from '../internet/shared';
+import { NoCancelNote } from '../BilingualNote';
 import { groupCombos, comboPlanKey, comboDurationLabel } from './comboGroups';
 import { parseApiDate, formatApiDate } from '../CustomerAccountsOverview';
 import { FtaIncluded } from '../iptv/FtaIncluded';
@@ -86,7 +87,9 @@ export const AddonList = ({ packs, selected, onToggle, disabled, emptyText, bloc
  *        onConfirm({ internet, iptv, ott, combo, addonIds, total }) -> Promise<boolean>
  *        withOtt: Internet + IPTV + OTT combos (an OTT account is picked too); otherwise Internet + IPTV combos
  */
-export const ComboRechargeModal = ({ visible, inline = false, onClose, customer, onConfirm, withOtt = false, onChangePlan = null }) => {
+// embedded: shown inside the Renewal page (the combo was chosen there): no window, no account /
+// plan pickers - the add-ons, the summary and the pay button only; presetComboId follows Renewal.
+export const ComboRechargeModal = ({ visible, inline = false, onClose, customer, onConfirm, withOtt = false, onChangePlan = null, embedded = false, presetComboId = null }) => {
   const { width } = useWindowDimensions();
   const wide = width >= 900;
   const internetAccounts = customer?.internet_accounts || [];
@@ -149,8 +152,13 @@ export const ComboRechargeModal = ({ visible, inline = false, onClose, customer,
       d.combos = (d.combos || []).filter((c) => (withOtt ? c.combo_type === 'iptv_ott' : c.combo_type !== 'iptv_ott'));
       setOpts(d);
       const allowed = (d.combos || []).filter((c) => c.allowed);
-      // renewal: preselect the only combo that matches, and the current add-ons (locked)
-      if (allowed.length === 1) {
+      const preset = customer?.preset_combo_id ? (d.combos || []).find((c) => String(c.combo_id) === String(customer.preset_combo_id)) : null;
+      // a combo chosen in Recharge (renewal as a combo): that one
+      if (preset) {
+        setComboId(preset.combo_id);
+        setPlanKey(comboPlanKey(preset));
+      } else if (allowed.length === 1) {
+        // renewal: preselect the only combo that matches, and the current add-ons (locked)
         setComboId(allowed[0].combo_id);
         setPlanKey(comboPlanKey(allowed[0]));
       } else {
@@ -164,6 +172,16 @@ export const ComboRechargeModal = ({ visible, inline = false, onClose, customer,
       cancelled = true;
     };
   }, [visible, internetId, iptvId, ottId, withOtt]);
+
+  // embedded: the combo chosen in Renewal (changes there follow here without reloading)
+  useEffect(() => {
+    if (!embedded || !opts || !presetComboId) return;
+    const c = (opts.combos || []).find((x) => String(x.combo_id) === String(presetComboId));
+    if (c && c.combo_id !== comboId) {
+      setComboId(c.combo_id);
+      setPlanKey(comboPlanKey(c));
+    }
+  }, [embedded, opts, presetComboId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const combos = opts?.combos || [];
   const combo = combos.find((c) => c.combo_id === comboId) || null;
@@ -371,9 +389,41 @@ export const ComboRechargeModal = ({ visible, inline = false, onClose, customer,
         <>
           <View style={styles.billRow}>
             <Text style={[styles.billName, { fontWeight: '700' }]} numberOfLines={2}>{combo.combo_name}</Text>
-            <Text style={styles.billPrice}>{money(comboNow)}</Text>
+            {aligned ? null : <Text style={styles.billPrice}>{money(comboNow)}</Text>}
           </View>
-          {aligned ? <Text style={styles.billSub}>IPTV for {tvPeriod.days} days (of {tvPeriod.full_days})</Text> : months > 1 ? <Text style={styles.billSub}>{months} months</Text> : null}
+          {aligned ? (
+            // IPTV made to end with the internet: how its part of the price is worked out
+            <View style={styles.calcBox}>
+              <View style={styles.billRow}>
+                <Text style={styles.billName}>Internet · {combo.internet?.sub_plan_name || `${combo.internet?.validity || ''} days`}</Text>
+                <Text style={styles.billPrice}>{money(combo.split?.internet)}</Text>
+              </View>
+              <View style={styles.billRow}>
+                <Text style={styles.billName}>IPTV · {tvPeriod.days} days</Text>
+                <Text style={styles.billPrice}>{money(combo.iptv_price_now)}</Text>
+              </View>
+              <Text style={styles.calcLine}>
+                {money(combo.split?.iptv)} for {tvPeriod.full_days} days ÷ {tvPeriod.full_days} × {tvPeriod.days} days = {money(combo.iptv_price_now)}
+              </Text>
+              <Text style={styles.calcLine}>
+                {tvPeriod.days > tvPeriod.full_days
+                  ? `${tvPeriod.days - tvPeriod.full_days} extra days so the IPTV ends with the internet`
+                  : `${tvPeriod.full_days - tvPeriod.days} days fewer: the STB is already paid till ${formatApiDate(opts?.iptv_paid_till)}`}
+                {tvPeriod.from ? `, from ${formatApiDate(tvPeriod.from)}` : ', from today'}.
+              </Text>
+              {combo.split?.ott ? (
+                <View style={styles.billRow}>
+                  <Text style={styles.billName}>OTT</Text>
+                  <Text style={styles.billPrice}>{money(combo.split.ott)}</Text>
+                </View>
+              ) : null}
+              <View style={[styles.billRow, { borderTopWidth: 1, borderTopColor: 'rgba(0,0,0,0.08)', marginTop: 4, paddingTop: 6 }]}>
+                <Text style={[styles.billName, { fontWeight: '700' }]}>Combo now</Text>
+                <Text style={styles.billPrice}>{money(comboNow)}</Text>
+              </View>
+              {Number(combo.price) !== comboNow ? <Text style={styles.calcLine}>(combo price for {tvPeriod.full_days} days: {money(combo.price)})</Text> : null}
+            </View>
+          ) : months > 1 ? <Text style={styles.billSub}>{months} months</Text> : null}
           {combo.iptv?.sub_plan_id ? (
             <TouchableOpacity onPress={() => setChannelsOf({ sub_plan_id: combo.iptv.sub_plan_id, name: combo.iptv.plan_name })}>
               <Text style={styles.chanLink}>Channels (with FTA)</Text>
@@ -407,6 +457,49 @@ export const ComboRechargeModal = ({ visible, inline = false, onClose, customer,
   );
 
   const ready = !!(internetAcc && iptvAcc && (!withOtt || ottAcc));
+  const payDisabled = !combo || !ready || !verified || !custVerified || loading || shortWallet || !ftaPack || conflicts.size > 0;
+
+  if (embedded) {
+    if (!visible) return null;
+    const selNeedsChange = combo && combo.use_change_plan;
+    return (
+      <View style={{ gap: 10 }}>
+        {!custVerified ? <Note tone="error" text={`${internetLabel(internetAcc)} is not verified yet — use Verify Customer on the customer page before recharging.`} /> : null}
+        {!verified ? <Note tone="error" text={`Aadhaar is not verified for ${internetLabel(internetAcc)} — verify it from the customer page before recharging.`} /> : null}
+        {loading || (!opts && !loadError) ? (
+          <View style={styles.loadingRow}><ActivityIndicator size="small" color={COMBO} /><Text style={styles.muted}>Working out the combo…</Text></View>
+        ) : loadError ? <Note tone="error" text={loadError} /> : (
+          <>
+            {opts.pair_blocked ? <Note tone="error" text={opts.pair_blocked} /> : pairLine ? <Text style={styles.pairLine}>{pairLine}</Text> : null}
+            {!combo ? <Note tone="error" text="This combo can't be taken for this customer now." /> : !combo.allowed ? (
+              <View style={styles.changeBox}>
+                <Text style={styles.changeText}>{combo.blocked_reason || 'This combo is not available now.'}</Text>
+                {selNeedsChange && onChangePlan && internetAcc ? <Btn label="Change plan" icon="repeat" kind="orange" onPress={() => onChangePlan(internetAcc)} disabled={submitting} /> : null}
+              </View>
+            ) : null}
+            <View style={{ flexDirection: wide ? 'row' : 'column', alignItems: wide ? 'flex-start' : 'stretch' }}>
+              <View style={wide ? { flex: 1, minWidth: 0 } : null}>
+                <View style={styles.fixedAcc}>
+                  <Feather name="tv" size={14} color={IPTV} />
+                  <Text style={styles.accTitle} numberOfLines={1}>{iptvAcc ? stbLabel(iptvAcc) : 'IPTV'}</Text>
+                  <Text style={styles.accSub}>· {iptvAcc && isActiveDate(iptvAcc.expriration || iptvAcc.expiration) ? `active till ${formatApiDate(iptvAcc.expriration || iptvAcc.expiration)}` : 'expired / new'}</Text>
+                </View>
+                {combo && combo.allowed ? addonPanel : null}
+              </View>
+              {summary}
+            </View>
+            {shortWallet ? <Note tone="error" text={`Wallet balance ${money(wallet)} is less than the total ${money(total)}.`} /> : null}
+            {conflicts.size > 0 ? <Note tone="error" text="Some selected add-ons repeat channels the customer already gets from the DPO / FTA / another add-on (marked in red). Remove them to continue." /> : null}
+            <NoCancelNote />
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+              <Btn label={`Renew combo${combo ? ` · ${money(total)}` : ''}`} kind="orange" icon="check" onPress={confirm} loading={submitting} disabled={payDisabled || !combo?.allowed} />
+            </View>
+          </>
+        )}
+        {channelsOf ? <IptvChannelsModal pack={channelsOf} onClose={() => setChannelsOf(null)} /> : null}
+      </View>
+    );
+  }
 
   return (
     <ModalShell inline={inline}
@@ -548,6 +641,7 @@ export const ComboRechargeModal = ({ visible, inline = false, onClose, customer,
         </>
       ) : null}
       {channelsOf ? <IptvChannelsModal pack={channelsOf} onClose={() => setChannelsOf(null)} /> : null}
+      <NoCancelNote />
     </ModalShell>
   );
 };
@@ -598,6 +692,8 @@ const styles = StyleSheet.create({
   billName: { flex: 1, fontSize: 12, color: COLORS.textMain },
   billSub: { fontSize: 11, color: '#64748b' },
   billPrice: { fontSize: 12, fontWeight: '700', color: COLORS.textMain },
+  calcBox: { marginTop: 4, padding: 8, borderRadius: 8, backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#fbcfe8', gap: 2 },
+  calcLine: { fontSize: 11, color: '#9d174d', lineHeight: 16 },
   billTotal: { borderTopWidth: 1, borderTopColor: 'rgba(0,0,0,0.1)', marginTop: 6, paddingTop: 8, marginBottom: 4 },
   changeBox: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, marginTop: 10, padding: 12, borderRadius: 10, backgroundColor: '#fff7ed', borderWidth: 1, borderColor: '#fed7aa' },
   changeText: { flex: 1, minWidth: 220, fontSize: 13, color: '#9a3412', fontWeight: '600' },

@@ -749,6 +749,53 @@ export const OneBssApi = {
   // a combo Plan (combo_plan_groups): rename / switch all its Sub plans on-off; delete when empty
   updateComboPlanGroup: async (payload) => put('/combo_plans.php', payload),
   // Settings > Login domains (super admin): who may log in on which website
+  // ---- Updates module (super admin): requested changes, their documents and status
+  getUpdates: async ({ status = '', q: qs = '', kind = '', page = 1, perPage = 50 } = {}) =>
+    get(`/updates.php?status=${q(status)}&kind=${q(kind)}&q=${q(qs)}&page=${q(page)}&per_page=${q(perPage)}`),
+  getUpdate: async (id) => get(`/updates.php?id=${q(id)}`),
+  // fields: { title, details, module, kind, priority, due_date }; files: File[] (web)
+  createUpdate: async (fields, files = []) => {
+    const fd = new FormData();
+    fd.append('action', 'create');
+    Object.entries(fields || {}).forEach(([k, v]) => { if (v !== undefined && v !== null) fd.append(k, String(v)); });
+    (files || []).forEach((f) => fd.append('files[]', f, f.name));
+    return request('/updates.php', { method: 'POST', body: fd });
+  },
+  editUpdate: async (id, fields) => post('/updates.php', { action: 'edit', id, ...fields }),
+  setUpdateStatus: async (id, status, note = '') => post('/updates.php', { action: 'status', id, status, note }),
+  deleteUpdate: async (id) => post('/updates.php', { action: 'delete', id }),
+  uploadUpdateFiles: async (id, files = []) => {
+    const fd = new FormData();
+    fd.append('action', 'upload');
+    fd.append('id', String(id));
+    (files || []).forEach((f) => fd.append('files[]', f, f.name));
+    return request('/updates.php', { method: 'POST', body: fd });
+  },
+  deleteUpdateFile: async (fileId) => post('/updates.php', { action: 'delete_file', file_id: fileId }),
+  // opens a supporting document in a new tab (fetched with the login, never a public link)
+  openUpdateFile: async (fileId, name = 'document') => {
+    try {
+      const url = `${BASE_URL.replace(/\/$/, '')}/updates.php?file_id=${q(fileId)}`;
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${getActiveToken()}` }, cache: 'no-store' });
+      if (!res.ok) return { ok: false, data: { success: false, message: `Could not open the file (HTTP ${res.status}).` } };
+      const blob = await res.blob();
+      const href = URL.createObjectURL(blob);
+      const w = window.open(href, '_blank');
+      if (!w) {
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+      setTimeout(() => URL.revokeObjectURL(href), 60000);
+      return { ok: true, data: { success: true } };
+    } catch (e) {
+      return { ok: false, data: { success: false, message: 'Could not open the file.' } };
+    }
+  },
+
   getLoginDomains: async () => get('/login_domains.php'),
   saveLoginDomain: async (rule) => post('/login_domains.php', rule),
   deleteLoginDomain: async (id) => del(`/login_domains.php?id=${q(id)}`),
@@ -1231,6 +1278,8 @@ export const OneBssApi = {
     post('/partner_radius_branches.php', { partner_id: Number(partnerId), branch_ids: branchIds.map(String) }),
 
   // unbind an IPTV / OTT account from its internet account (Super Distributor / super admin)
+  // take an EXPIRED account off its running combo (unbinds the STB) so it can be recharged on its own
+  comboBreak: async (type, id) => post('/combo_break.php', { type: type === 'internet' ? 'internet' : 'iptv', id: toNum(id) }),
   unbindAccount: async (type, id) => post('/account_unbind.php', { type: type === 'ott' ? 'ott' : 'iptv', id: toNum(id) }),
 
   getIptvRechargePlans: async (iptvId, internetId = null, months = null) =>

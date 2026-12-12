@@ -8,6 +8,7 @@ import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, ScrollView
 import { Feather } from '@expo/vector-icons';
 import { OneBssApi } from '../../services/oneBssApi';
 import { ModalShell, Btn, Note, aadhaarBlocksRecharge, SearchSelect, planTags } from '../internet/shared';
+import { NoCancelNote } from '../BilingualNote';
 import { groupCombos, comboPlanKey, comboDurationLabel } from './comboGroups';
 import { parseApiDate, formatApiDate } from '../CustomerAccountsOverview';
 import { confirmDialog } from '../confirm/confirmDialog';
@@ -189,6 +190,7 @@ export const ComboOttRechargeModal = ({ visible, inline = false, onClose, custom
           </View>
         ) : null}
       </ScrollView>
+      <NoCancelNote />
     </ModalShell>
   );
 };

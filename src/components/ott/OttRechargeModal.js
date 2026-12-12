@@ -4,6 +4,7 @@ import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../../constants/theme';
 import { OneBssApi } from '../../services/oneBssApi';
 import { ModalShell, Btn, KV, Note, SearchSelect } from '../internet/shared';
+import { NoCancelNote } from '../BilingualNote';
 import { formatApiDate } from '../CustomerAccountsOverview';
 import { confirmDialog } from '../confirm/confirmDialog';
 
@@ -193,6 +194,7 @@ export const OttRechargeModal = ({ visible, inline = false, onClose, account, on
           </View>
         </>
       )}
+      <NoCancelNote />
     </ModalShell>
   );
 };

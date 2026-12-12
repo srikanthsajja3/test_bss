@@ -32,7 +32,7 @@ export const ottAppNames = (list) => {
  * Props: customer, account (raw ott_accounts[i]), onBack, backLabel, topSlot, bottomSlot,
  *        onOpenRecharge() (Recharge / Recheck), onCancelRecharge(), readOnly
  */
-export const OttAccountDetails = ({ customer, account, onBack, backLabel = 'Back to Accounts', topSlot = null, bottomSlot = null, onOpenRecharge = null, onCancelRecharge = null, onRefresh = null, readOnly = false }) => {
+export const OttAccountDetails = ({ customer, account, onBack, backLabel = 'Back to Accounts', topSlot = null, bottomSlot = null, onOpenRecharge = null, onCancelRecharge = null, onRefresh = null, readOnly = false, rechargeHere = false }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 760;
   if (!customer || !account) return null;
@@ -104,7 +104,7 @@ export const OttAccountDetails = ({ customer, account, onBack, backLabel = 'Back
                 </TouchableOpacity>
               ) : null}
             </>
-          ) : account.solo_recharge && !account.internet_id && onOpenRecharge && account.status !== 'deactivated' ? (
+          ) : (account.solo_recharge || account.internet_id || rechargeHere) && onOpenRecharge && account.status !== 'deactivated' ? (
             <TouchableOpacity style={styles.btn} onPress={onOpenRecharge}>
               <Feather name={active ? 'fast-forward' : 'refresh-cw'} size={15} color="#ffffff" />
               <Text style={styles.btnText}>{active ? 'Renew OTT' : 'Recharge OTT'}</Text>

@@ -192,8 +192,8 @@ export const StatementView = ({ refreshSignal, pickPartner = false, defaultMe = 
 
   const rows = useMemo(() => [...(data?.rows || [])].reverse(), [data]); // newest first
   const partnerOpts = useMemo(() => partners.map((p) => ({ value: String(p.partner_id), label: `${p.name}${p.is_me ? ' (me)' : ''}`, sub: p.label })), [partners]);
-  const head = ['Date', 'Ref', 'Type', 'Narration', 'Debit', 'Credit', 'Balance'];
-  const out = rows.map((r) => [when(r.at), r.ref, r.category, r.narration + (r.note ? ` (${r.note})` : ''), r.debit ? num2(r.debit) : '', r.credit ? num2(r.credit) : '', num2(r.balance)]);
+  const head = ['Date', 'Ref', 'Type', 'Account / STB', 'Customer', 'Narration', 'Debit', 'Credit', 'Balance'];
+  const out = rows.map((r) => [when(r.at), r.ref, r.category, r.account || '', r.customer || '', r.narration + (r.note ? ` (${r.note})` : ''), r.debit ? num2(r.debit) : '', r.credit ? num2(r.credit) : '', num2(r.balance)]);
   const who = data?.partner ? `${data.partner.name} · ${data.partner.level}` : '';
   const period = data ? `${when(data.from, false)} to ${when(data.to, false)}` : '';
   const csv = () => downloadCsv(`statement_${(data?.partner?.name || 'wallet').replace(/\W+/g, '_')}_${data?.wallet_type}_${from}_${to}.csv`, head,
@@ -201,7 +201,7 @@ export const StatementView = ({ refreshSignal, pickPartner = false, defaultMe = 
   const print = () => printReport({
     title: `Statement of account - ${data?.wallet_type} wallet`, lines: [who, `Period: ${period}`],
     summary: [['Opening balance', money(data?.opening_balance)], ['Total credits', money(data?.total_credit)], ['Total debits', money(data?.total_debit)], ['Closing balance', money(data?.closing_balance)]],
-    head, rows: out, right: [4, 5, 6],
+    head, rows: out, right: [6, 7, 8],
   });
 
   return (
@@ -256,15 +256,19 @@ export const StatementView = ({ refreshSignal, pickPartner = false, defaultMe = 
           {data.truncated ? <Text style={s.muted}>Only the first 20,000 entries are shown - choose a shorter period.</Text> : null}
           <Text style={[s.muted, { marginBottom: 8 }]}>Newest first.</Text>
           <Table
-            minWidth={1000}
-            cols={[['DATE', 1.3], ['REF', 0.9], ['NARRATION', 4.2], ['DEBIT', 1, true], ['CREDIT', 1, true], ['BALANCE', 1.1, true]]}
+            minWidth={1200}
+            cols={[['DATE', 1.3], ['REF', 0.9], ['ACCOUNT / STB', 1.9], ['NARRATION', 3.4], ['DEBIT', 1, true], ['CREDIT', 1, true], ['BALANCE', 1.1, true]]}
             rows={rows}
             empty="No transactions in this period."
             renderRow={(r, i) => (
               <View key={`${r.ref}-${i}`} style={[s.tr, i % 2 === 1 && s.trAlt, !r.check && s.trBad]}>
                 <Text style={[s.td, { flex: 1.3 }]}>{when(r.at)}</Text>
                 <Text style={[s.td, s.mono, { flex: 0.9 }]}>{r.ref}</Text>
-                <View style={{ flex: 4.2, paddingRight: 10 }}>
+                <View style={{ flex: 1.9, paddingRight: 8 }}>
+                  <Text style={[s.tdStrong, s.mono]} selectable>{r.account || '—'}</Text>
+                  {r.customer ? <Text style={s.tdSub} numberOfLines={1}>{r.customer}</Text> : null}
+                </View>
+                <View style={{ flex: 3.4, paddingRight: 10 }}>
                   <Text style={s.tdStrong} numberOfLines={2}>{r.narration}</Text>
                   <Text style={s.tdSub}>{r.category}{r.by ? ` · by ${r.by}` : ''}{r.note ? ` · ${r.note}` : ''}{!r.check ? ' · ⚠ balance does not follow on' : ''}</Text>
                 </View>
@@ -276,7 +280,7 @@ export const StatementView = ({ refreshSignal, pickPartner = false, defaultMe = 
           />
           {rows.length ? (
             <View style={[s.tr, s.tFoot]}>
-              <Text style={[s.td, { flex: 6.4, fontWeight: '800' }]}>Opening balance on {when(data.from, false)}</Text>
+              <Text style={[s.td, { flex: 7.5, fontWeight: '800' }]}>Opening balance on {when(data.from, false)}</Text>
               <Text style={[s.td, s.num, { flex: 1 }]} />
               <Text style={[s.td, s.num, { flex: 1 }]} />
               <Text style={[s.td, s.num, { flex: 1.1, fontWeight: '800' }]}>{money(data.opening_balance)}</Text>
@@ -446,11 +450,11 @@ export const MarginsView = ({ refreshSignal, pickPartner = false }) => {
   }, [ready, pickPartner, partner, from, to, page, size]);
   useEffect(() => { load(); }, [load, refreshSignal]);
   const rows = data?.rows || [];
-  const head = ['Date', 'Ref', 'Type', 'Operator', 'Customer', 'Account', 'Plan', 'Sale price', 'Margin'];
+  const head = ['Date', 'Ref', 'Type', 'Operator', 'Customer', 'Account', 'Plan', 'Sale price', 'Share'];
   const toLine = (r) => [when(r.at), r.ref, r.kind, r.operator, r.customer, r.account, r.plan, r.sale_price !== null ? num2(r.sale_price) : '', num2(r.margin)];
-  const csv = () => downloadCsv(`margins_${from}_${to}.csv`, head, rows.map(toLine));
+  const csv = () => downloadCsv(`distributor_shares_${from}_${to}.csv`, head, rows.map(toLine));
   const print = () => printReport({
-    title: 'Margin report', lines: [data?.partner ? `${data.partner.name} · ${data.partner.level}` : '', `Period: ${when(from, false)} to ${when(to, false)}`],
+    title: 'Distributor share report', lines: [data?.partner ? `${data.partner.name} · ${data.partner.level}` : '', `Period: ${when(from, false)} to ${when(to, false)}`],
     summary: [['Earned', money(data?.totals?.earned)], ['Reversed', money(data?.totals?.reversed)], ['Net', money(data?.totals?.net)]],
     head, rows: rows.map(toLine), right: [7, 8],
   });
@@ -471,20 +475,20 @@ export const MarginsView = ({ refreshSignal, pickPartner = false }) => {
           <Tools onCsv={csv} onPrint={print} disabled={!data || loading} />
         </View>
       </View>
-      {!ready ? <View style={[s.card, s.center]}><Feather name="users" size={22} color="#94a3b8" /><Text style={s.muted}>Choose a distributor to see its margins.</Text></View> : null}
+      {!ready ? <View style={[s.card, s.center]}><Feather name="users" size={22} color="#94a3b8" /><Text style={s.muted}>Choose a distributor to see its shares.</Text></View> : null}
       {error ? <Text style={s.err}>{error}</Text> : null}
       {data ? (
         <>
           <View style={s.card}>
             <Sum items={[
-              ['Margin earned', money(data.totals.earned), '#047857', 'arrow-down-left'],
+              ['Share earned', money(data.totals.earned), '#047857', 'arrow-down-left'],
               ['Reversed (refunds)', money(data.totals.reversed), '#b91c1c', 'rotate-ccw'],
-              ['Net margin', money(data.totals.net), '#0f766e', 'check-circle'],
+              ['Net share', money(data.totals.net), '#0f766e', 'check-circle'],
             ]} />
             {(data.by_operator || []).length ? (
               <>
                 <Text style={[s.stTitle, { fontSize: 14, marginBottom: 8 }]}>By operator</Text>
-                <Table minWidth={600} cols={[['OPERATOR', 3], ['RECHARGES', 1, true], ['NET MARGIN', 1.2, true]]} rows={data.by_operator.slice(0, 50)} empty=""
+                <Table minWidth={600} cols={[['OPERATOR', 3], ['RECHARGES', 1, true], ['NET SHARE', 1.2, true]]} rows={data.by_operator.slice(0, 50)} empty=""
                   renderRow={(o, i) => (
                     <View key={o.operator_id} style={[s.tr, i % 2 === 1 && s.trAlt]}>
                       <Text style={[s.tdStrong, { flex: 3 }]}>{o.operator}</Text>
@@ -498,9 +502,9 @@ export const MarginsView = ({ refreshSignal, pickPartner = false }) => {
           <View style={s.card}>
             <Table
               minWidth={1150}
-              cols={[['DATE', 1.2], ['REF', 0.8], ['OPERATOR', 1.6], ['CUSTOMER / ACCOUNT', 1.8], ['PLAN', 2.2], ['SALE PRICE', 1, true], ['MARGIN', 1, true]]}
+              cols={[['DATE', 1.2], ['REF', 0.8], ['OPERATOR', 1.6], ['CUSTOMER / ACCOUNT', 1.8], ['PLAN', 2.2], ['SALE PRICE', 1, true], ['SHARE', 1, true]]}
               rows={rows}
-              empty="No margins in this period."
+              empty="No distributor shares in this period."
               renderRow={(r, i) => (
                 <View key={`${r.ref}-${i}`} style={[s.tr, i % 2 === 1 && s.trAlt]}>
                   <Text style={[s.td, { flex: 1.2 }]}>{when(r.at)}</Text>
@@ -512,7 +516,7 @@ export const MarginsView = ({ refreshSignal, pickPartner = false }) => {
                   </View>
                   <View style={{ flex: 2.2, paddingRight: 8 }}>
                     <Text style={s.tdStrong} numberOfLines={2}>{r.plan}</Text>
-                    {r.kind !== 'Margin' ? <Text style={[s.tdSub, { color: '#b91c1c' }]}>{r.kind}</Text> : null}
+                    {r.kind !== 'Margin' && r.kind !== 'Share' ? <Text style={[s.tdSub, { color: '#b91c1c' }]}>{r.kind}</Text> : null}
                   </View>
                   <Text style={[s.td, s.num, { flex: 1 }]}>{r.sale_price !== null ? money(r.sale_price) : '—'}</Text>
                   <Text style={[s.td, s.num, { flex: 1, fontWeight: '800', color: r.margin < 0 ? '#b91c1c' : '#047857' }]}>{r.margin < 0 ? '− ' : ''}{money(Math.abs(r.margin))}</Text>

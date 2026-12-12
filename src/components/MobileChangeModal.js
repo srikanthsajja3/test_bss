@@ -62,10 +62,14 @@ export const MobileChangeModal = ({ customer, kind: kindProp = null, initialInte
         const start = list.find((c) => (initialInternetId && (c.internet_ids || []).map(String).includes(String(initialInternetId)))
           || (initialIptvId && String(c.iptv_id) === String(initialIptvId))) || list.find((c) => c.allowed);
         if (start && start.allowed) setCombo(start.key);
+        else if (start && initialInternetId && (data.internet || []).some((a) => String(a.id) === String(initialInternetId) && a.iptv_kept)) {
+          // the combo's IPTV has no STB: only the internet account changes (the IPTV keeps its number)
+          setD(null); setKind('internet'); return;
+        }
         return;
       }
       // only combo accounts of this kind: go straight to the combo change
-      const own = (kind === 'iptv' ? (data.iptv || []) : (data.internet || [])).filter((x) => !x.on_combo);
+      const own = (kind === 'iptv' ? (data.iptv || []) : (data.internet || [])).filter((x) => !x.on_combo || x.iptv_kept);
       if (!own.length && (data.combos || []).some((c) => c.allowed)) { setD(null); setKind('combo'); return; }
       const okNet = kind === 'internet' ? (data.internet || []).filter((a) => a.allowed) : [];
       const okTv = kind === 'iptv' ? (data.iptv || []).filter((g) => g.allowed) : [];
@@ -98,7 +102,8 @@ export const MobileChangeModal = ({ customer, kind: kindProp = null, initialInte
     ...(d.ott || []).map((o) => o.label),
   ] : [];
   // accounts on a running combo are not listed (they change after the combo expires)
-  const items = (kind === 'iptv' ? (d?.iptv || []) : (d?.internet || [])).filter((a) => !a.on_combo);
+  // (an internet account whose combo IPTV has no STB is listed: it changes alone)
+  const items = (kind === 'iptv' ? (d?.iptv || []) : (d?.internet || [])).filter((a) => !a.on_combo || a.iptv_kept);
   const toggle = (setter, val) => setter((l) => (l.includes(val) ? l.filter((x) => x !== val) : [...l, val]));
 
   const next = () => {
@@ -183,7 +188,7 @@ export const MobileChangeModal = ({ customer, kind: kindProp = null, initialInte
           {pickedCombo ? (
             <Note tone="warn" text={`This is a combo: the number will change in both IPTV and Internet.${pickedCombo.iptv_stbs > 1 ? ` All ${pickedCombo.iptv_stbs} STBs of this IPTV customer get the new number.` : ''}`} />
           ) : null}
-          {pickedCombo && leftBehind.length ? <Note tone="info" text={`${leftBehind.join(', ')} stay on ${d.current_mobile} and will no longer show with the combo.`} /> : null}
+          {pickedCombo && leftBehind.length ? <Note tone="info" text={`${leftBehind.join(', ')} keep ${d.current_mobile} at their provider and stay with this customer.`} /> : null}
         </View>
       ) : step === 'form' ? (
         <View style={{ gap: 12 }}>
@@ -218,7 +223,7 @@ export const MobileChangeModal = ({ customer, kind: kindProp = null, initialInte
             </View>
           </View>
           {blockers.length ? blockers.map((b) => <Note key={b} tone="error" text={b} />)
-            : picked && leftBehind.length && allCount > 1 ? <Note tone="warn" text={`${leftBehind.join(', ')} stay on ${d.current_mobile} and will no longer show with the changed accounts.`} />
+            : picked && leftBehind.length && allCount > 1 ? <Note tone="info" text={`${leftBehind.join(', ')} keep ${d.current_mobile} at their provider and stay with this customer (combos stay paired).`} />
             : picked ? <Note tone="info" text={`The new number is saved in ${kind === 'iptv' ? 'IPTV' : 'RADIUS'} first, then in OneBSS.`} /> : null}
         </View>
       ) : (
@@ -232,7 +237,7 @@ export const MobileChangeModal = ({ customer, kind: kindProp = null, initialInte
             <Text key={a.label} style={{ fontSize: 13, color: '#0f172a' }}>• {a.label}</Text>
           ))}
           {kind === 'combo' ? <Note tone="warn" text="The number changes in both IPTV and Internet." /> : null}
-          {leftBehind.length ? <Text style={{ fontSize: 12.5, color: '#92400e' }}>Stay on {d.current_mobile}: {leftBehind.join(', ')}</Text> : null}
+          {leftBehind.length ? <Text style={{ fontSize: 12.5, color: '#92400e' }}>Keep {d.current_mobile} (same customer): {leftBehind.join(', ')}</Text> : null}
         </View>
       )}
     </ModalShell>

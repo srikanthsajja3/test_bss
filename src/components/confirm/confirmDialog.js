@@ -3,6 +3,8 @@ import { Animated, Easing, Modal, Platform, Pressable, StyleSheet, Text, View, u
 
 // "Are you sure?" before a step that spends money (recharge, change plan).
 //   const ok = await confirmDialog({ title, description, confirmLabel });
+//   Optional: notes: [{ title, text }] (highlighted boxes, e.g. the same warning in English and
+//   Telugu); altLabel: a third button - the promise then resolves 'alt' for it.
 // One <ConfirmHost /> is mounted in App.js. Looks like the shadcn AlertDialog: dimmed page,
 // centred card, title + description, Cancel (outline) and Continue (dark) bottom-right
 // (stacked full width on phones). Esc = Cancel, Enter = Continue.
@@ -47,7 +49,7 @@ export const ConfirmHost = () => {
 
   const close = (ok) => {
     setReq((cur) => {
-      if (cur) cur.resolve(!!ok);
+      if (cur) cur.resolve(ok === 'alt' ? 'alt' : !!ok);
       return null;
     });
   };
@@ -73,10 +75,25 @@ export const ConfirmHost = () => {
               ))}
             </View>
           ) : null}
+          {Array.isArray(req.notes) && req.notes.length ? (
+            <View style={{ gap: 8, marginTop: 4 }}>
+              {req.notes.map((n, i) => (
+                <View key={i} style={st.note}>
+                  {n.title ? <Text style={st.noteTitle}>{n.title}</Text> : null}
+                  <Text style={st.noteText}>{n.text}</Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
           <View style={[st.footer, phone && st.footerPhone]}>
             <Pressable onPress={() => close(false)} style={({ hovered, pressed }) => [st.btn, st.cancel, phone && st.btnPhone, (hovered || pressed) && st.cancelHover]}>
               <Text style={st.cancelText}>{req.cancelLabel || 'Cancel'}</Text>
             </Pressable>
+            {req.altLabel ? (
+              <Pressable onPress={() => close('alt')} style={({ hovered, pressed }) => [st.btn, st.cancel, phone && st.btnPhone, (hovered || pressed) && st.cancelHover]}>
+                <Text style={st.cancelText}>{req.altLabel}</Text>
+              </Pressable>
+            ) : null}
             <Pressable autoFocus onPress={() => close(true)} style={({ hovered, pressed }) => [st.btn, danger ? st.danger : st.action, phone && st.btnPhone, (hovered || pressed) && { opacity: 0.9 }]}>
               <Text style={st.actionText}>{req.confirmLabel || 'Continue'}</Text>
             </Pressable>
@@ -103,6 +120,9 @@ const st = StyleSheet.create({
   lineK: { ...FONT, fontSize: 13, color: '#737373' },
   lineV: { ...FONT, fontSize: 13, color: '#0a0a0a', fontWeight: '600', flexShrink: 1, textAlign: 'right' },
   lineLast: { fontSize: 15, fontWeight: '700' },
+  note: { borderWidth: 1, borderColor: '#fde68a', backgroundColor: '#fffbeb', borderRadius: 10, padding: 10, gap: 3 },
+  noteTitle: { ...FONT, fontSize: 11, fontWeight: '800', color: '#92400e', letterSpacing: 0.4 },
+  noteText: { ...FONT, fontSize: 13, color: '#78350f', lineHeight: 20 },
   footer: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 16 },
   footerPhone: { flexDirection: 'column-reverse', alignItems: 'stretch' },
   btn: { height: 36, paddingHorizontal: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },

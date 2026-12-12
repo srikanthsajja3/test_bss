@@ -161,6 +161,7 @@ export const PersonAvatar = ({ photo, name, accent = '#10b981', size = 36, child
 export const SubscriberCard = ({
   title, titleColor = '#0f172a', strike, subtitle, accent = '#10b981', online, status,
   selected, onSelect, onOpen, cells = [], badge, actions = [], openLabel = 'Open', photo = null,
+  onRecharge = null, rechargeLabel = 'Renew',
 }) => {
   return (
     <View style={[s.card, selected && s.cardSel]}>
@@ -196,16 +197,28 @@ export const SubscriberCard = ({
       {/* footer */}
       <View style={s.foot}>
         {badge ? <View style={{ flexDirection: 'row', alignItems: 'center' }}>{badge}</View> : null}
-        {actions.filter(Boolean).map((a) => (
-          <TouchableOpacity key={a.label} onPress={a.onPress} style={s.iconBtn} accessibilityLabel={a.label} title={a.label}>
-            {a.brand ? <FontAwesome name={a.icon} size={14} color={a.color || '#475569'} /> : <Feather name={a.icon} size={14} color={a.color || '#475569'} />}
+        {/* the small icon buttons give way (wrap) so Recharge + View always fit on the right */}
+        <View style={s.iconGroup}>
+          {actions.filter(Boolean).map((a) => (
+            <TouchableOpacity key={a.label} onPress={a.onPress} style={s.iconBtn} accessibilityLabel={a.label} title={a.label}>
+              {a.brand ? <FontAwesome name={a.icon} size={14} color={a.color || '#475569'} /> : <Feather name={a.icon} size={14} color={a.color || '#475569'} />}
+            </TouchableOpacity>
+          ))}
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }} />
+        <View style={s.mainBtns}>
+        {onRecharge ? (
+          // straight to the account's Recharge / Renewal
+          <TouchableOpacity onPress={onRecharge} style={s.rechargeBtn} accessibilityLabel={rechargeLabel}>
+            <Feather name="zap" size={13} color="#ea580c" />
+            <Text style={s.rechargeText}>{rechargeLabel}</Text>
           </TouchableOpacity>
-        ))}
-        <View style={{ flex: 1 }} />
+        ) : null}
         <TouchableOpacity onPress={onOpen} style={s.openBtn} accessibilityLabel={openLabel}>
           <Text style={s.openText}>{openLabel}</Text>
           <Feather name="arrow-right" size={13} color="#ffffff" />
         </TouchableOpacity>
+        </View>
       </View>
     </View>
   );
@@ -260,8 +273,12 @@ const s = StyleSheet.create({
   tag: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4 },
   tagText: { fontSize: 10.5, fontWeight: '700' },
 
-  foot: { flexDirection: 'row', alignItems: 'center', gap: 8, borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingHorizontal: 12, paddingVertical: 9 },
+  foot: { flexDirection: 'row', alignItems: 'center', gap: 6, borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingHorizontal: 12, paddingVertical: 9 },
   iconBtn: { width: 32, height: 32, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0', alignItems: 'center', justifyContent: 'center', backgroundColor: '#ffffff' },
+  iconGroup: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, flexShrink: 1, minWidth: 0 },
+  mainBtns: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
+  rechargeBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, height: 32, borderRadius: 8, borderWidth: 1, borderColor: '#fdba74', backgroundColor: '#fff7ed' },
+  rechargeText: { fontSize: 12, fontWeight: '700', color: '#ea580c' },
   openBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 32, paddingHorizontal: 12, borderRadius: 8, backgroundColor: '#0f766e' },
   openText: { fontSize: 12, fontWeight: '700', color: '#ffffff' },
   vb: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, height: 22, borderRadius: 6 },

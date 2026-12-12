@@ -241,12 +241,18 @@ const AccountCard = ({ account, onlinePlan, isMobile, onInternetRecharge, onChan
       primary = onVerifyCustomer ? { label: 'Verify Customer', icon: 'user-check', bg: '#2563eb', onPress: () => onVerifyCustomer(account.raw) } : null;
     } else if (needsAadhaar) {
       primary = onVerify ? { label: 'Verify Aadhaar', icon: 'shield', bg: '#2563eb', onPress: () => onVerify(account.raw) } : null;
+    } else if (isInternet && account.raw?.booked_renewal) {
+      // a renewal booked for the expiry: nothing to do until it has run
+      primary = { label: `Scheduled · ${formatApiDate(account.raw.booked_renewal.starts)}`, icon: 'calendar', bg: '#94a3b8', onPress: () => {}, disabled: true };
     } else if (isInternet) {
       // Recharge / Renewal lives on the internet account only: it offers Internet, the combos,
       // IPTV and OTT (the STB / OTT account bound to this internet account)
       // (a running account on a package not in our BSS: Renewal books one of the operator's
       // packages for the expiry; Change plan moves it now)
       primary = onInternetRecharge ? { label: isAdvance ? 'Renewal' : 'Recharge', icon: isAdvance ? 'fast-forward' : 'refresh-cw', bg: '#ea580c', onPress: () => onInternetRecharge(account.raw, isAdvance) } : null;
+    } else if (account.kind === 'iptv' && account.raw?.combo_lock && account.raw?.combo_own_expired && !account.raw?.removed) {
+      // expired on its combo: renewed on its own (taken off the combo first - CustomerScreen asks)
+      primary = onIptvRecharge ? { label: 'Recharge', icon: 'refresh-cw', bg: '#7c3aed', onPress: () => onIptvRecharge(account.raw) } : null;
     } else if (account.raw?.solo_recharge && !account.raw?.internet_id && !account.raw?.combo_lock && !account.raw?.removed && account.raw?.status !== 'deactivated') {
       // the operator sells IPTV / OTT on its own: its own Recharge (IPTV asks the period)
       const run = account.kind === 'iptv' ? onIptvRecharge : onOttRecharge;
@@ -340,7 +346,9 @@ const AccountCard = ({ account, onlinePlan, isMobile, onInternetRecharge, onChan
         <View style={styles.comboLock}>
           <Feather name="layers" size={13} color="#be185d" />
           <Text style={styles.comboLockText} numberOfLines={2}>
-            On combo "{account.raw.combo_lock.combo_name}". Use Combo recharge.
+            {account.raw.combo_own_expired
+              ? `Expired on combo "${account.raw.combo_lock.combo_name}". Recharging it alone takes it off the combo.`
+              : `On combo "${account.raw.combo_lock.combo_name}". Use Combo recharge.`}
           </Text>
         </View>
       ) : null}
@@ -458,7 +466,7 @@ export const linkedAccountOrder = (customer) => {
   return out;
 };
 
-export const AccountCardsStrip = ({ customer, active, onSelect, onAllAccounts, comboSlot = null, onAddIptv = null, onAddOtt = null, onRefresh = null, syncing = false, syncState = null, pendingIptv = null, onRecharge = null }) => {
+export const AccountCardsStrip = ({ customer, active, onSelect, onAllAccounts, comboSlot = null, onAddIptv = null, onAddOtt = null, onRefresh = null, syncing = false, syncState = null, pendingIptv = null, onRecharge = null, onRechargeRegistered = null }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
   // like the All accounts page: an empty IPTV / OTT card when the customer has none and the
@@ -539,12 +547,17 @@ export const AccountCardsStrip = ({ customer, active, onSelect, onAllAccounts, c
       >
         {[...seq, ...(iptvNoDevices ? [{ empty: 'iptv_registered' }] : []), ...(needIptv && stripServices?.iptv === true ? [{ empty: 'iptv' }] : []), ...(needOtt && stripServices?.ott === true ? [{ empty: 'ott' }] : [])].map((a) => {
           if (a.link) {
-            // the internet card and its IPTV / OTT card belong together (combo, or bound)
+            // the internet card and its IPTV / OTT card belong together: only a combo is marked
+            // (a bound account just sits next to its internet card)
             const combo = a.link === 'combo';
+            if (!combo) return null;
             return (
-              <View key={a.key} style={styles.stripLink} accessibilityLabel={combo ? `Combo ${a.combo || ''}` : 'Linked accounts'}>
-                <View style={styles.stripLinkBadge}>
-                  <Feather name="link" size={20} color={combo ? '#d97706' : '#0f766e'} />
+              <View key={a.key} style={styles.stripLink} accessibilityLabel={combo ? `Combo ${a.combo || ''}` : 'Bound to this internet account'}>
+                {/* combo: renewed together with a combo; bound: the IPTV / OTT follows this internet account */}
+                <View style={[styles.stripLinkChip, combo ? { backgroundColor: '#fdf2f8', borderColor: '#fbcfe8' } : { backgroundColor: '#f1f5f9', borderColor: '#cbd5e1' }]}
+                  title={combo ? `On combo ${a.combo || ''}` : 'Bound: recharged with this internet account (not a combo)'}>
+                  <Feather name={combo ? 'layers' : 'link'} size={11} color={combo ? '#be185d' : '#475569'} />
+                  <Text style={[styles.stripLinkChipText, { color: combo ? '#be185d' : '#475569' }]}>{combo ? 'Combo' : 'Bound'}</Text>
                 </View>
               </View>
             );
@@ -555,12 +568,21 @@ export const AccountCardsStrip = ({ customer, active, onSelect, onAllAccounts, c
               <View key="empty-iptv-registered" style={[styles.stripCard, styles.stripEmpty, { width: isMobile ? 210 : 236 }]}>
                 <View style={styles.stripRegPill}><Text style={styles.stripRegPillText}>Customer Registered</Text></View>
                 <Text style={styles.stripEmptyText}>No devices linked</Text>
-                {onAllAccounts ? (
-                  <TouchableOpacity style={[styles.stripAdd, { borderColor: `${k.color}66` }]} onPress={onAllAccounts}>
-                    <Feather name="refresh-cw" size={12} color={k.color} />
-                    <Text style={[styles.stripAddText, { color: k.color }]}>Check devices</Text>
-                  </TouchableOpacity>
-                ) : null}
+                <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                  {onAllAccounts ? (
+                    <TouchableOpacity style={[styles.stripAdd, { borderColor: `${k.color}66` }]} onPress={onAllAccounts}>
+                      <Feather name="refresh-cw" size={12} color={k.color} />
+                      <Text style={[styles.stripAddText, { color: k.color }]}>Check devices</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {onRechargeRegistered ? (
+                    // same as the Recharge on an IPTV card: the IPTV account is made first (no STB yet)
+                    <TouchableOpacity style={[styles.stripAdd, { borderColor: `${k.color}66`, backgroundColor: k.soft }]} onPress={onRechargeRegistered}>
+                      <Feather name="refresh-cw" size={12} color={k.color} />
+                      <Text style={[styles.stripAddText, { color: k.color }]}>Recharge</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
               </View>
             );
           }
@@ -1574,6 +1596,8 @@ const styles = StyleSheet.create({
   stripRow: { gap: 10, paddingHorizontal: 12, paddingBottom: 10 },
   // two linked cards touch; the chain sits on the seam between them
   stripLink: { width: 0, marginHorizontal: -10, alignSelf: 'stretch', position: 'relative', zIndex: 5, overflow: 'visible' },
+  stripLinkChip: { position: 'absolute', left: -26, top: '50%', marginTop: -10, height: 20, paddingHorizontal: 5, borderRadius: 10, borderWidth: 1, flexDirection: 'row', alignItems: 'center', gap: 3 },
+  stripLinkChipText: { fontSize: 9.5, fontWeight: '800', letterSpacing: 0.2 },
   stripLinkBadge: { position: 'absolute', left: -12, top: '50%', marginTop: -12, width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
   stripScroll: { scrollbarWidth: 'thin', scrollbarColor: '#cbd5e1 transparent' },
   stripArrow: { position: 'absolute', top: '50%', marginTop: -24, width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#e2e8f0', boxShadow: '0 2px 8px rgba(15,23,42,0.18)' },

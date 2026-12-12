@@ -4,6 +4,7 @@ import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../../constants/theme';
 import { OneBssApi } from '../../services/oneBssApi';
 import { ModalShell, Btn, KV, Note, iptvLabel } from '../internet/shared';
+import { NoCancelNote } from '../BilingualNote';
 import { parseApiDate, formatApiDate } from '../CustomerAccountsOverview';
 import { FtaIncluded } from './FtaIncluded';
 import { pickFta, ownedChannels, overlapReason, selectedConflicts } from './packRules';
@@ -541,6 +542,7 @@ export const IptvRechargeModal = ({ visible, inline = false, onClose, account, o
           {hasConflict ? <Note tone="error" text="Some selected add-ons repeat channels the customer already gets (marked in red). Remove them to continue — Pioneer refuses such a renewal." /> : null}
         </>
       )}
+      <NoCancelNote />
     </ModalShell>
   );
 };

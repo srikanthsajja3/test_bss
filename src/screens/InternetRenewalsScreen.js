@@ -41,7 +41,10 @@ const Pill = ({ conf }) => (
   </View>
 );
 
-export const InternetRenewalsScreen = ({ refreshSignal }) => {
+export const InternetRenewalsScreen = ({ refreshSignal, user }) => {
+  // a scheduled renewal can't be cancelled - only the Super Admin can (to put a mistake right);
+  // a failed one can still be cancelled & refunded
+  const isSuper = String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') === 'superadmin';
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
   const [filter, setFilter] = useState('');
@@ -129,7 +132,7 @@ export const InternetRenewalsScreen = ({ refreshSignal }) => {
           <Text style={[s.btnText, { color: '#4338ca' }]}>Retry now</Text>
         </TouchableOpacity>
       ) : null}
-      {['upcoming', 'due', 'retrying', 'failed'].includes(r.state) ? (
+      {(isSuper ? ['upcoming', 'due', 'retrying', 'failed'] : ['failed']).includes(r.state) ? (
         <TouchableOpacity style={[s.btn, { borderColor: '#fecaca' }]} onPress={() => cancel(r)} disabled={busy === r.id}>
           <Feather name="slash" size={12} color="#b91c1c" />
           <Text style={[s.btnText, { color: '#b91c1c' }]}>Cancel</Text>

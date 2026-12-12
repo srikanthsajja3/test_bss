@@ -603,8 +603,11 @@ export const PlanMarginsScreen = ({ user, refreshSignal, service = 'internet', o
   const L = lv(selected?.label);
 
   // ------------------------------------------------------------------ partner card
-  const partnerCard = selected ? (
+  // a partner's own view: no "Your packages" header and no counts (an operator: nothing - its
+  // packages are listed below; a distributor keeps its own margin box)
+  const partnerCard = selected && !(!isSet && isOp) ? (
     <View style={st.card}>
+      {!isSet ? null : (
       <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
         <View style={[st.bigAvatar, { backgroundColor: L.bg }]}><Text style={[st.bigAvatarText, { color: L.color }]}>{initials(nameOf(selected))}</Text></View>
         <View style={{ flex: 1, minWidth: 200 }}>
@@ -624,12 +627,15 @@ export const PlanMarginsScreen = ({ user, refreshSignal, service = 'internet', o
           </TouchableOpacity>
         ) : null}
       </View>
+      )}
 
-      <View style={st.stats}>
+      <View style={[st.stats, !isSet && { marginTop: 0 }]}>
+        {isSet ? (
         <View style={st.stat}>
           <Text style={st.statLbl}>{svc.label} packages</Text>
           <Text style={st.statVal}>{givenCount}<Text style={st.statOf}> / {allPlans.length}</Text></Text>
         </View>
+        ) : null}
         {showM ? (
           <View style={[st.stat, { minWidth: 230 }]}>
             <Text style={st.statLbl} numberOfLines={2}>
@@ -773,7 +779,7 @@ export const PlanMarginsScreen = ({ user, refreshSignal, service = 'internet', o
         const allOn = gOn === g.items.length;
         const ref = refOf(planItems(g.name));
         const days = g.items.map((p) => Number(p.days) || 0).filter(Boolean);
-        const minPay = Math.min(...g.items.map((p) => Number(p.buy_price) || 0));
+        const minPay = Math.min(...g.items.map((p) => (Number(p.buy_price) || 0) + ((ftaOf(p) || {}).buy || 0))); // with the FTA charged with a DPO
         const allBtn = (
           <TouchableOpacity style={[st.allBtn, allOn && st.allBtnOn]} onPress={() => setGroup(g.items, !allOn)}>
             <Feather name={allOn ? 'check-square' : gOn ? 'minus-square' : 'square'} size={13} color={allOn ? '#047857' : '#475569'} />
@@ -890,7 +896,7 @@ export const PlanMarginsScreen = ({ user, refreshSignal, service = 'internet', o
                   {isSet && !isTop ? <View style={{ width: 190, alignItems: 'flex-end' }}><AboveCell p={p} off={!on} /></View> : null}
                   <View style={[st.td, st.num]}>
                     <Text style={[st.price, { textAlign: 'right' }, !on && st.off]}>{money(p.buy_price + (fta ? fta.buy : 0))}</Text>
-                    {fta ? <Text style={[st.cellSmall, { textAlign: 'right' }]}>DPO {money(p.buy_price)} + FTA {money(fta.buy)}</Text> : null}
+                    {fta && isSet ? <Text style={[st.cellSmall, { textAlign: 'right' }]}>DPO {money(p.buy_price)} + FTA {money(fta.buy)}</Text> : null}
                   </View>
                   {!isSet && !isOp ? <Text style={[st.td, st.num, { color: '#64748b' }]}>{unitText(p.own !== null && p.own !== undefined ? Math.min(Number(p.own), Number(p.cap)) : p.cap)}</Text> : null}
                   {showM && pctMode ? <View style={[st.td, { width: 200, alignItems: 'flex-end' }]}>{on ? pair : <Text style={st.off}>—</Text>}</View> : null}
@@ -911,13 +917,13 @@ export const PlanMarginsScreen = ({ user, refreshSignal, service = 'internet', o
                     <View style={{ alignItems: 'flex-end' }}>
                       <Text style={st.mLbl}>{isSet ? 'Pays' : 'You pay'}</Text>
                       <Text style={[st.price, !on && st.off]}>{money(p.buy_price + (fta ? fta.buy : 0))}</Text>
-                      {fta ? <Text style={st.cellSmall}>incl. FTA {money(fta.buy)}</Text> : null}
+                      {fta && isSet ? <Text style={st.cellSmall}>incl. FTA {money(fta.buy)}</Text> : null}
                     </View>
                   </View>
                   {/* how the price is made: full width, one line each */}
-                  {p.price_parts || (isSet && !isTop && p.chain) ? (
+                  {(isSet && p.price_parts) || (isSet && !isTop && p.chain) ? (
                     <View style={[st.mCalc, choosing && { marginLeft: 34 }, !on && { opacity: 0.55 }]}>
-                      {p.price_parts ? <PriceParts pp={p.price_parts} saPrice={p.sa_price} /> : null}
+                      {isSet && p.price_parts ? <PriceParts pp={p.price_parts} saPrice={p.sa_price} /> : null}
                       {isSet && !isTop && p.chain ? <PriceChain p={p} isOp={isOp} /> : null}
                     </View>
                   ) : null}

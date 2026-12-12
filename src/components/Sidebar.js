@@ -19,11 +19,11 @@ const PACKAGE_SUBS = [
   { id: 'packages_combo', label: 'Combo', icon: 'layers', color: '#db2777' },
 ];
 
-// Transactions group: Renewals, Margins (admin levels), All transactions, Partner statements
+// Transactions group: Renewals, Distributor Shares (admin levels), All transactions, Partner statements
 const TXN_TABS = ['transactions', 'txn_margins', 'txn_all', 'txn_statement'];
 const txnSubs = (isOperator) => [
   { id: 'transactions', label: 'Renewals', icon: 'refresh-cw' },
-  ...(isOperator ? [] : [{ id: 'txn_margins', label: 'Margins', icon: 'percent' }]),
+  ...(isOperator ? [] : [{ id: 'txn_margins', label: 'Distributor Shares', icon: 'percent' }]),
   { id: 'txn_all', label: 'All transactions', icon: 'list' },
   { id: 'txn_statement', label: isOperator ? 'Wallet statement' : 'Partner statements', icon: 'file-text' },
 ];
@@ -36,7 +36,13 @@ const INVENTORY_TABS = [
   'inventory_catalog',
 ];
 
-export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, onToggleCollapse, onMouseEnter, onMouseLeave }) => {
+// groups opened in the menu: kept for the whole visit (the phone drawer is made again every time
+// it opens), gone after a page reload
+let OPEN_GROUPS = new Set();
+
+// inDrawer: the phone menu - a group's option only opens / closes its sub-pages (a sub-page
+// is what opens a page and closes the drawer)
+export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, onToggleCollapse, onMouseEnter, onMouseLeave, inDrawer = false }) => {
   const [pwOpen, setPwOpen] = React.useState(false);
   const isOperator = user?.role === 'operator';
   const isSuper = isSuperAdmin(user);
@@ -75,8 +81,8 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
         { id: 'leads', label: 'Leads', icon: 'user-plus' },
         { id: 'inventory', label: 'Inventory', icon: 'box' },
         ...(isSuper ? [{ id: 'dhcp_devices', label: 'DHCP-devices', icon: 'server' }] : []),
-        { id: 'internet_renewals', label: 'Internet Auto-Renewals', icon: 'calendar' },
-        ...(isSuper ? [{ id: 'iptv_renewals', label: 'IPTV Auto-Renewals', icon: 'repeat' }] : []),
+        // Auto Renewals: Internet and IPTV under one option (the super admin has both)
+        ...(isSuper ? [{ id: 'auto_renewals', label: 'Auto Renewals', icon: 'calendar' }] : [{ id: 'internet_renewals', label: 'Internet Auto-Renewals', icon: 'calendar' }]),
         ...(isSuper ? [{ id: 'payu_payments', label: 'Online Payments', icon: 'credit-card' }] : []),
         // gateway accounts: the super admin and Super Distributors (is_top in the login token)
         ...(isSuper || isTopAdmin ? [{ id: 'payment_gateways', label: 'Payment Gateways', icon: 'key' }] : []),
@@ -85,9 +91,17 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
         { id: 'activity', label: 'Activity Log', icon: 'clock' },
         ...(isSuper ? [{ id: 'backups', label: 'Backups', icon: 'database' }] : []),
         ...(isSuper ? [{ id: 'login_domains', label: 'Login Domains', icon: 'globe' }] : []),
+        // changes / fixes the client asks for: documents, status, dates
+        ...(isSuper ? [{ id: 'updates', label: 'Updates', icon: 'git-pull-request' }] : []),
       ];
   // a staff login sees only the pages its role allows
-  const menuItems = allItems.filter((it) => tabAllowed(user, it.id === 'customers' ? 'subscribers' : it.id === 'packages' ? 'plan_margins' : it.id));
+  const menuItems = allItems.filter((it) => (it.id === 'auto_renewals'
+    ? tabAllowed(user, 'internet_renewals') || tabAllowed(user, 'iptv_renewals')
+    : tabAllowed(user, it.id === 'customers' ? 'subscribers' : it.id === 'packages' ? 'plan_margins' : it.id)));
+  const renewalSubs = [
+    { id: 'internet_renewals', label: 'Internet', icon: 'wifi' },
+    { id: 'iptv_renewals', label: 'IPTV', icon: 'tv' },
+  ].filter((sub) => tabAllowed(user, sub.id));
   // Networking opens the first of its pages this login may see
   const networkingSubs = [
     { id: 'nas', label: 'NAS', icon: 'server' },
@@ -99,6 +113,15 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
   ].filter((sub) => tabAllowed(user, sub.id));
   const networkingHome = networkingSubs[0]?.id || 'nas';
   const staff = isStaffUser(user) ? user.staff : null;
+  // groups with sub-pages: closed until their option is clicked; they stay open till it is
+  // clicked again or the page is reloaded (not remembered)
+  const [openGroups, setOpenGroupsState] = React.useState(() => new Set(OPEN_GROUPS));
+  const setOpenGroups = (fn) => setOpenGroupsState((prev) => {
+    const n = typeof fn === 'function' ? fn(prev) : fn;
+    OPEN_GROUPS = new Set(n);
+    return n;
+  });
+  const GROUPS = ['packages', 'transactions', 'networking', 'customers', 'inventory', 'auto_renewals'];
 
   return (
     <View 
@@ -136,7 +159,9 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                   ? PACKAGE_TABS.includes(activeTab)
                   : item.id === 'transactions'
                     ? TXN_TABS.includes(activeTab)
-                    : activeTab === item.id;
+                    : item.id === 'auto_renewals'
+                      ? ['internet_renewals', 'iptv_renewals'].includes(activeTab)
+                      : activeTab === item.id;
           return (
             <React.Fragment key={item.id}>
               <TouchableOpacity
@@ -145,7 +170,26 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                   isCollapsed && styles.menuItemCollapsed,
                   isActive && styles.menuItemActive,
                 ]}
-                onPress={() => onSelectTab(
+                onPress={() => {
+                  if (GROUPS.includes(item.id) && isCollapsed) {
+                    // the narrow menu (tablets): widen it and show the group's sub-pages
+                    if (onMouseEnter) onMouseEnter();
+                    setOpenGroups((prev) => new Set(prev).add(item.id));
+                    return;
+                  }
+                  const isGroup = GROUPS.includes(item.id) && !isCollapsed;
+                  if (isGroup && inDrawer) {
+                    // phone menu: open / close the sub-pages only
+                    setOpenGroups((prev) => { const n = new Set(prev); if (n.has(item.id)) n.delete(item.id); else n.add(item.id); return n; });
+                    return;
+                  }
+                  if (isGroup && openGroups.has(item.id)) {
+                    // open: clicking it again only closes its sub-pages
+                    setOpenGroups((prev) => { const n = new Set(prev); n.delete(item.id); return n; });
+                    return;
+                  }
+                  if (isGroup) setOpenGroups((prev) => new Set(prev).add(item.id));
+                  onSelectTab(
                   item.id === 'networking'
                     ? networkingHome
                     : item.id === 'customers'
@@ -154,8 +198,11 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                         ? inventoryHome(user, isSuper)
                         : item.id === 'packages'
                           ? packagesHome(user)
-                          : item.id
-                )}
+                          : item.id === 'auto_renewals'
+                            ? (renewalSubs[0] ? renewalSubs[0].id : 'internet_renewals')
+                            : item.id
+                  );
+                }}
                 title={item.label}
               >
                 <Feather
@@ -168,9 +215,12 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                     {item.label}
                   </Text>
                 )}
+                {!isCollapsed && GROUPS.includes(item.id) ? (
+                  <Feather name={openGroups.has(item.id) ? 'chevron-up' : 'chevron-down'} size={15} color={isActive ? '#ffffff' : COLORS.textMuted} style={{ marginLeft: 'auto' }} />
+                ) : null}
               </TouchableOpacity>
 
-              {item.id === 'packages' && !isCollapsed && (
+              {item.id === 'packages' && !isCollapsed && openGroups.has('packages') && (
                 <View style={styles.treeContainer}>
                   {PACKAGE_SUBS.filter((sub) => tabAllowed(user, sub.id)).map((sub) => {
                     const on = activeTab === sub.id || (sub.id === 'packages_internet' && activeTab === 'plan_margins');
@@ -188,7 +238,25 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                 </View>
               )}
 
-              {item.id === 'transactions' && !isCollapsed && (
+              {item.id === 'auto_renewals' && !isCollapsed && openGroups.has('auto_renewals') && (
+                <View style={styles.treeContainer}>
+                  {renewalSubs.map((sub) => {
+                    const on = activeTab === sub.id;
+                    return (
+                      <TouchableOpacity
+                        key={sub.id}
+                        style={[styles.treeSubItem, on && { backgroundColor: '#0f766e14' }]}
+                        onPress={() => onSelectTab(sub.id)}
+                      >
+                        <Feather name={sub.icon} size={13} color={on ? '#0f766e' : COLORS.textMuted} />
+                        <Text style={[styles.treeSubText, on && { color: '#0f766e', fontWeight: '700' }]}>{sub.label}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+
+              {item.id === 'transactions' && !isCollapsed && openGroups.has('transactions') && (
                 <View style={styles.treeContainer}>
                   {txnSubs(isOperator).filter((sub) => tabAllowed(user, sub.id)).map((sub) => {
                     const on = activeTab === sub.id;
@@ -206,7 +274,7 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                 </View>
               )}
 
-              {item.id === 'networking' && !isCollapsed && (
+              {item.id === 'networking' && !isCollapsed && openGroups.has('networking') && (
                 <View style={styles.treeContainer}>
                   {networkingSubs.map((sub) => {
                     const on = activeTab === sub.id;
@@ -224,7 +292,7 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                 </View>
               )}
 
-              {item.id === 'customers' && !isCollapsed && (
+              {item.id === 'customers' && !isCollapsed && openGroups.has('customers') && (
                 <View style={styles.treeContainer}>
                   {/* Tree branch 1: Network Users (Regular) */}
                   {tabAllowed(user, 'customers') ? (
@@ -304,7 +372,7 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                 </View>
               )}
 
-              {item.id === 'inventory' && !isCollapsed && (
+              {item.id === 'inventory' && !isCollapsed && openGroups.has('inventory') && (
                 <View style={styles.treeContainer}>
                   {/* Tree branch 1: Inward Stock (FIRST OPTION) */}
                   {isSuper && tabAllowed(user, 'inventory_inward') ? (

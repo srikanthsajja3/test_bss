@@ -7,6 +7,7 @@ import { MobileChangeModal, mobileChangeAccounts, mobileChangeEnabled, mobileCha
 import { IptvBranchModal } from '../components/IptvBranchModal';
 import { BulkOperationsMenu, BulkMigrateModal, BulkRechargeModal } from '../components/internet/BulkOperations';
 import { toast } from '../components/toast/toast';
+import { confirmDialog } from '../components/confirm/confirmDialog';
 import { AddCustomerScreen } from './AddCustomerScreen';
 import { IptvAccountDetails } from '../components/IptvAccountDetails';
 import { InternetRechargeModal } from '../components/internet/InternetRechargeModal';
@@ -111,7 +112,8 @@ const mapCustomersListToBroadbandRow = (item, index, accIndex = 0) => {
   const onlineStatus = resolveApiField(item.online, intAcc.online);
   const isOnline = onlineStatus === 'ONLINE';
   const status = (statusText || '').toLowerCase();
-  const mobile = resolveApiField(item.mobile, intAcc.mobile);
+  // the account's own RADIUS number first (it can differ from the customer's after a change outside OneBSS)
+  const mobile = resolveApiField(intAcc.radius_mobile, item.mobile, intAcc.mobile);
   const fullName = resolveApiField(item.full_name, item.name);
   const username = resolveApiField(item.username, intAcc.username);
   const packageName = resolveApiField(item.package_name, intAcc.package_name, intAcc.plan_name || item.plan) || (intAcc.package_id ? `Package #${intAcc.package_id}` : '-');
@@ -194,7 +196,8 @@ const mapCustomersListToIptvRow = (item, index, accIndex = 0) => {
   const onlineStatus = resolveApiField(item.online, iptvAcc.online, intAcc.online);
   const isOnline = onlineStatus === 'ONLINE';
   const status = (statusText || '').toLowerCase();
-  const mobile = resolveApiField(item.mobile, iptvAcc.mobile, intAcc.mobile);
+  // the number Pioneer knows this STB by first (it can differ from the customer's)
+  const mobile = resolveApiField(iptvAcc.iptv_mobile, item.mobile, iptvAcc.mobile, intAcc.mobile);
   const fullName = resolveApiField(item.full_name, item.name);
   const username = resolveApiField(item.username, iptvAcc.username, intAcc.username);
   const packageName = resolveApiField(item.package_name, iptvAcc.package_name, intAcc.package_name, iptvAcc.plan_id) || 'Pioneer Premium Ultra HD';
@@ -697,6 +700,9 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
   const [activeSubProfile, setActiveSubProfile] = useState(null);
   // an account to open as soon as its customer's accounts are loaded: { kind, id }
   const [pendingOpen, setPendingOpen] = useState(null);
+  // a list card's Recharge button: open that account's Recharge / Renewal once the customer is loaded
+  const [pendingRecharge, setPendingRecharge] = useState(null);
+  const pendingRechargeFromHash = React.useRef(null);
 
   // customers_list.php does not include internet_accounts / iptv_accounts, so the
   // full record for the opened customer is fetched from customer_lookup.php.
@@ -1156,6 +1162,9 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
   const parseSubHash = () => {
     if (typeof window === 'undefined') return {};
     const hash = window.location.hash;
+    // recharge=int_<id> / iptv_<id> / ott_<id>: the Recharge button of a list card
+    const rech = hash.match(/[?&]recharge=(int|iptv|ott)_([^&]+)/);
+    if (rech) pendingRechargeFromHash.current = { kind: rech[1] === 'int' ? 'internet' : rech[1], id: decodeURIComponent(rech[2]) };
     const sub = hash.match(/sub_id=([^&]+)/);
     const acc = hash.match(/acc=(int|iptv|ott)_(\d+)/);
     // open=int_<internet_id> / open=iptv_<iptv_id>: open that account's details straight away
@@ -1173,6 +1182,10 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
   // Apply the current URL hash to screen state (page reload + browser back/forward)
   const applyHashToState = () => {
     const { subId, accKind, accIndex, openKind, openId } = parseSubHash();
+    if (pendingRechargeFromHash.current) {
+      setPendingRecharge(pendingRechargeFromHash.current);
+      pendingRechargeFromHash.current = null;
+    }
     if (!subId) {
       setActiveCustomerId(null);
       setActiveAccountSel(null);
@@ -1187,6 +1200,28 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
   useEffect(() => {
     applyHashToState();
   }, []);
+
+  useEffect(() => {
+    if (!pendingRecharge || !activeCustomer || !activeDetailsLoaded || pendingOpen) return;
+    const want = pendingRecharge;
+    setPendingRecharge(null);
+    if (typeof window !== 'undefined' && window.history && window.history.replaceState && /[?&]recharge=/.test(window.location.hash)) {
+      window.history.replaceState(null, '', window.location.hash.replace(/[?&]recharge=[^&]+/, ''));
+    }
+    const find = (list, key) => (Array.isArray(list) ? list : []).find((a) => String(a[key] ?? a.id) === String(want.id));
+    setTimeout(() => {
+      if (want.kind === 'internet') {
+        const acc = find(activeCustomer.internet_accounts, 'internet_id');
+        if (acc) openInternetRecharge(acc, defaultRechargeType({ expiration: acc.expiration }) === 'advance');
+      } else if (want.kind === 'iptv') {
+        const acc = find(activeCustomer.iptv_accounts, 'id');
+        if (acc) openIptvRecharge(acc);
+      } else if (want.kind === 'ott') {
+        const acc = find(activeCustomer.ott_accounts, 'id');
+        if (acc) openOttRecharge(acc);
+      }
+    }, 300);
+  }, [pendingRecharge, activeCustomer, activeDetailsLoaded, pendingOpen]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -1314,7 +1349,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     const succeeded = (data) => {
       if (data.booked) {
         const amt = data.amount !== undefined ? ` ₹${Number(data.amount).toFixed(2)} debited.` : '';
-        toast.success(`Renewal done for ${label}.${amt} The new package starts when the current one ends.`, { autoClose: 9000 });
+        toast.success(`Renewal scheduled for ${label}.${amt} The new package starts when the current one ends.`, { autoClose: 9000 });
         refreshAfterRecharge(kind, id);
         try { window.dispatchEvent(new Event('onebss:wallet-changed')); } catch (e) {}
         return true;
@@ -1510,7 +1545,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       runRecheck(acc, 'ott');
       return;
     }
-    setHubInternetId(null); // opened from the OTT card / page
+    setHubInternetId(acc?.internet_id || null); // its own internet account only when it is bound (opening it from Recharge doesn't bind it)
     setOttRechargeReq(acc);
   };
   const confirmOttRecharge = (subPlanId) => {
@@ -1534,15 +1569,48 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       runRecheck(acc, 'iptv');
       return;
     }
+    if (acc?.combo_lock && acc?.combo_own_expired) {
+      // its part of the combo has ended: renewed on its own, which takes it off the combo
+      (async () => {
+        const net = (activeCustomer?.internet_accounts || []).find((a) => String(a.internet_id) === String(acc.internet_id || acc.combo_lock.internet_id));
+        const ok = await confirmDialog({
+          title: 'Renew this STB on its own?',
+          description: `${iptvLabel(acc)} has expired on the combo "${acc.combo_lock.combo_name}". Renewing it on its own takes it off the combo`
+            + (net ? ` and unbinds it from the internet account ${net.username}` : '') + '. The internet account then renews on its own too.',
+          confirmLabel: 'Yes, renew on its own',
+        });
+        if (!ok) return;
+        const res = await OneBssApi.comboBreak('iptv', acc.id);
+        if (!res.ok || res.data?.success === false) {
+          toast.error(res.data?.message || 'Could not take the STB off the combo.');
+          return;
+        }
+        let fresh = acc;
+        if (activeCustomerId !== null) {
+          const d = await fetchCustomerDetails(activeCustomerId, true);
+          fresh = (d?.iptv_accounts || []).find((a) => String(a.id) === String(acc.id)) || acc;
+        }
+        hubOriginRef.current = null;
+        setHubInternetId(null);
+        setIptvRechargeReq({ ...fresh, internet_id: null });
+      })();
+      return;
+    }
     if (acc?.combo_lock) {
       toast.info(`${iptvLabel(acc)} is on combo "${acc.combo_lock.combo_name}". Renew it with Combo recharge.`);
       return;
     }
-    setHubInternetId(null); // opened from the IPTV card / page: the window asks which period
+    // opened from the IPTV card / page: the window asks which period (an internet account's
+    // Recharge opened this page: that account)
+    setHubInternetId(null);
     setIptvRechargeReq(acc);
   };
 
   const openInternetRecharge = (account, advance, inline = false) => {
+    if (account?.booked_renewal) {
+      toast.info(`A renewal is scheduled from ${formatApiDate(account.booked_renewal.starts)}. Nothing else can be done until it has run.`);
+      return;
+    }
     if (account?.open_recharge) {
       runRecheck(account, 'internet');
       return;
@@ -1564,6 +1632,10 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     setHubFor(account);
   };
   const openChangePlan = (account, inline = false) => {
+    if (account?.booked_renewal) {
+      toast.info(`A renewal is scheduled from ${formatApiDate(account.booked_renewal.starts)}. Nothing else can be done until it has run.`);
+      return;
+    }
     if (account?.open_recharge) {
       runRecheck(account, 'internet');
       return;
@@ -1576,11 +1648,24 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
 
   // ---- Recharge window (one internet account) ----
   const [hubFor, setHubFor] = useState(null); // raw internet account
+  // 'iptv': the Recharge window was opened from the "Customer Registered" IPTV card (no IPTV
+  // account in OneBSS yet) - it makes the IPTV account and its recharge opens straight away
+  const [hubStart, setHubStart] = useState(null);
+  const hubStartRef = React.useRef(null);
+  hubStartRef.current = hubStart;
+  useEffect(() => { if (!hubFor) setHubStart(null); }, [hubFor]);
+  const [changePlanPreset, setChangePlanPreset] = useState(null); // { type, id } chosen in Renewal
   const [hubInternetId, setHubInternetId] = useState(null); // the internet account IPTV / OTT recharges follow
+  // IPTV / OTT picked in an internet account's Recharge: its page is opened, recharged from there
+  // (with that internet account) - { kind, id, internet_id }
+  const hubOriginRef = React.useRef(null);
+  const hubOrigin = (kind, acc) => (hubOriginRef.current && hubOriginRef.current.kind === kind && String(hubOriginRef.current.id) === String(acc?.id) ? hubOriginRef.current : null);
   const [changePlanFor, setChangePlanFor] = useState(null); // raw internet account
+  useEffect(() => { if (!changePlanFor) setChangePlanPreset(null); }, [changePlanFor]);
   const afterOttAdded = React.useRef(null);
-  const hubPick = async ({ kind, mode, iptvId, ottId, created }) => {
+  const hubPick = async ({ kind, mode, iptvId, ottId, created, comboId = null, subPlanId = null, planId = null }) => {
     const acc = hubFor;
+    const direct = hubStartRef.current;
     setHubFor(null);
     if (!acc) return;
     let cust = activeCustomer;
@@ -1597,18 +1682,26 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     }
     const net = (cust?.internet_accounts || []).find((a) => String(a.internet_id) === String(acc.internet_id)) || acc;
     // the combo windows pick these accounts automatically (one of each)
-    const scoped = { ...cust, internet_accounts: [net], iptv_accounts: tv ? [tv] : [], ott_accounts: ott ? [ott] : [] };
+    const scoped = { ...cust, internet_accounts: [net], iptv_accounts: tv ? [tv] : [], ott_accounts: ott ? [ott] : [], preset_combo_id: comboId || null };
     setHubInternetId(acc.internet_id);
-    if (kind === 'internet') setRechargeReq({ account: net, advance: mode === 'renewal' });
+    if (kind === 'internet') setRechargeReq({ account: net, advance: mode === 'renewal', subPlanId, planId });
     else if (kind === 'iptv_combo') setComboRechargeFor(scoped);
     else if (kind === 'tri_combo') setComboTriFor(scoped);
     else if (kind === 'ott_combo') setComboOttFor(scoped);
-    else if (kind === 'iptv') {
-      if (tv.open_recharge) runRecheck(tv, 'iptv');
-      else setIptvRechargeReq(tv);
-    } else if (kind === 'ott') {
-      if (ott.open_recharge) runRecheck(ott, 'ott');
-      else setOttRechargeReq(ott);
+    else if (kind === 'iptv' && direct === 'iptv') {
+      // Recharge on the "Customer Registered" card: the IPTV recharge itself, like the IPTV card's
+      hubBackRef.current = null;
+      hubOriginRef.current = null;
+      setHubInternetId(null);
+      setIptvRechargeReq(tv);
+    } else if (kind === 'iptv' || kind === 'ott') {
+      // open the IPTV / OTT account's own page (made just now when it wasn't there); it is recharged from there
+      const a = kind === 'iptv' ? tv : ott;
+      hubOriginRef.current = { kind, id: a.id, internet_id: acc.internet_id };
+      const list = kind === 'iptv' ? (cust?.iptv_accounts || []) : (cust?.ott_accounts || []);
+      const idx = list.findIndex((x) => String(x.id) === String(a.id));
+      if (idx >= 0) handleOpenAccountDetails(kind, idx);
+      else toast.error('The account was made — refresh the page and open it from the accounts.');
     }
   };
 
@@ -1921,6 +2014,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       <RechargeHubModal inline={inline}
         visible={!!hubFor}
         account={hubFor}
+        startKind={hubStart}
         onClose={() => { setHubFor(null); hubBackRef.current = null; if (inline) setFlowInline(false); }}
         onPick={(choice) => {
           // Back returns to the Recharge choices, unless Renewal went straight on (nothing to choose)
@@ -1928,13 +2022,48 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           hubPick(choice);
         }}
         canChangePlan={!inline && canAny(user, [['internet.recharge'], ['combo.recharge']])}
+        // the scheduled-renewal note's Change plan (also on the details page)
+        canChangePlanHere={canAny(user, [['internet.recharge'], ['combo.recharge']])}
         allowed={{
           internet: canAny(user, [['internet.recharge'], ['internet.advance_renewal']]),
           combo: can(user, 'combo.recharge'),
           iptv: can(user, 'iptv.recharge'),
           ott: can(user, 'ott.recharge'),
         }}
-        onChangePlan={() => { const a = hubFor; hubBackRef.current = a; setHubFor(null); setChangePlanFor(a); }}
+        onChangePlan={(preset) => { const a = hubFor; hubBackRef.current = a; setHubFor(null); setChangePlanPreset(preset && preset.id ? preset : null); setChangePlanFor(a); }}
+        // one page: the internet package is renewed right from Renewal ...
+        onRenewInternet={async (planId, subPlanId) => {
+          const a = hubFor;
+          if (!a) return false;
+          const ok = await runRecharge({ kind: 'internet', id: a.internet_id, planId, subPlanId, label: a.username || `Internet #${a.internet_id}` }, 'advance');
+          if (ok) {
+            flowDoneRef.current = true;
+            setHubFor(null);
+            hubBackRef.current = null;
+            if (inline) setFlowInline(false);
+          }
+          return ok;
+        }}
+        // ... and an Internet + IPTV combo shows its add-ons, summary and pay button there too
+        renderCombo={({ iptvId, comboId, onClose: closeHub }) => {
+          const a = hubFor;
+          const net = (activeCustomer?.internet_accounts || []).find((x) => String(x.internet_id) === String(a?.internet_id)) || a;
+          const tv = (activeCustomer?.iptv_accounts || []).find((x) => String(x.id) === String(iptvId));
+          if (!net || !tv) return <View style={{ padding: 16, alignItems: 'center' }}><ActivityIndicator color="#db2777" /></View>;
+          return (
+            <ComboRechargeModal
+              key={`${net.internet_id}-${tv.id}`}
+              embedded
+              visible
+              customer={{ ...activeCustomer, internet_accounts: [net], iptv_accounts: [tv], ott_accounts: [], preset_combo_id: comboId }}
+              presetComboId={comboId}
+              onConfirm={markDone(runComboRecharge)}
+              onClose={() => { hubBackRef.current = null; closeHub(); }}
+              onChangePlan={canAny(user, [['internet.recharge'], ['combo.recharge']]) ? (acc) => { setHubFor(null); setChangePlanFor(acc); } : null}
+            />
+          );
+        }}
+        onAccountsChanged={() => { if (activeCustomerId !== null) fetchCustomerDetails(activeCustomerId, true); }}
         onNeedOtt={(then) => {
           // the OTT form (it may need email / date of birth), then back to the recharge
           const a = hubFor;
@@ -1946,6 +2075,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       <ChangePlanModal inline={inline}
         visible={!!changePlanFor}
         account={changePlanFor}
+        preset={changePlanPreset}
         onClose={stepBack(setChangePlanFor)}
         onDone={() => {
           flowDoneRef.current = true;
@@ -1959,6 +2089,8 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         visible={!!rechargeReq}
         account={rechargeReq?.account}
         advance={!!rechargeReq?.advance}
+        presetSubPlanId={rechargeReq?.subPlanId || null}
+        presetPlanId={rechargeReq?.planId || null}
         renewalOnly
         onChangePlan={canAny(user, [['internet.recharge'], ['combo.recharge']]) ? (acc) => { setRechargeReq(null); setChangePlanFor(acc); } : null}
         onClose={stepBack(setRechargeReq)}
@@ -2555,6 +2687,18 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       onAllAccounts={() => showAllAccounts()}
       onRefresh={() => (Object.keys(stbPending).length ? refreshAfterReplace() : syncAllAccountsOf(activeCustomerId))}
       pendingIptv={stbPending}
+      // "Customer Registered · No devices linked" (no IPTV account in OneBSS yet): its Recharge
+      // makes the IPTV account from an internet account of the customer, then recharges it
+      onRechargeRegistered={viewOnlyAdmin || !can(user, 'iptv.recharge') ? null : () => {
+        const nets = activeCustomer?.internet_accounts || [];
+        const net = (activeAccountSel?.kind === 'internet' ? nets[activeAccountSel.index] : null) || nets[0];
+        if (!net) { toast.info('Add an internet account first - the IPTV account is made from it.'); return; }
+        closeAllFlows();
+        hubBackRef.current = null;
+        setFlowInline(false);
+        setHubStart('iptv');
+        setHubFor(net);
+      }}
       // IPTV / OTT sold on their own: Recharge on their card
       onRecharge={viewOnlyAdmin ? null : (kind, raw) => {
         if (kind === 'iptv' && can(user, 'iptv.recharge')) openIptvRecharge(raw);
@@ -2696,6 +2840,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
             bottomSlot={onlineBottom}
             readOnly={ro}
             onOpenRecharge={can(user, 'ott.recharge') ? () => openOttRecharge(ottAcc) : null}
+            rechargeHere={!!hubOrigin('ott', ottAcc)}
             onCancelRecharge={() => runCancelRecharge(ottAcc, 'ott', false)}
             onRefresh={() => fetchCustomerDetails(activeCustomerId, true)}
           />
@@ -2769,12 +2914,13 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           topSlot={accountStrip}
           bottomSlot={onlineBottom}
           onOpenRecharge={() => openIptvRecharge(iptvAcc)}
+          rechargeHere={!!hubOrigin('iptv', iptvAcc)}
           canRecharge={can(user, 'iptv.recharge')}
           onCancelRecharge={() => runCancelRecharge(iptvAcc, 'iptv', false)}
           onDeviceNameSaved={() => fetchCustomerDetails(activeCustomerId, true)}
           canRename={can(user, 'iptv.device_name', 'edit')}
           onChangeMobile={can(user, 'internet.mobile_change') && mobileChangeOk(iptvAcc)
-            ? () => { setModifyMobileAccId(null); setModifyMobileIptvId(iptvAcc.id); setModifyMobileKind(mobileChangeKind(iptvAcc, null)); setModifyMobileCust(activeCustomer); } : null}
+            ? () => (iptvAcc.mobile_change_no_stb || !String(iptvAcc.stb_box || '').trim()) ? toast.error('Mobile number change not possible, There is no STB assigned to change mobile number') : (() => { setModifyMobileAccId(null); setModifyMobileIptvId(iptvAcc.id); setModifyMobileKind(mobileChangeKind(iptvAcc, null)); setModifyMobileCust(activeCustomer); })() : null}
           onChangeBranch={can(user, 'iptv.branch') && Number(iptvAcc.branch_count || 0) > 1 ? () => setBranchIptv(iptvAcc) : null}
           onRefresh={() => fetchCustomerDetails(activeCustomerId, true)}
           canChangeStb={can(user, 'iptv.replace_stb')}
@@ -2782,8 +2928,9 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           onStbReplaced={onStbReplaced}
           onRefreshAll={refreshAfterReplace}
           readOnly={limitedStaff || String(user?.role || user?.account_role || '').toLowerCase().replace(/[\s_-]+/g, '') === 'admin'}
-          onSync={async () => {
-            await handleIptvCustomerDetailSync({ id: `iptv_${iptvAcc.id}`, mobile: activeCustomer.mobile, name: activeCustomer.full_name });
+          onSync={async (silent = false) => {
+            // the number IPTV knows this STB by (it may differ from the customer's)
+            await handleIptvCustomerDetailSync({ id: `iptv_${iptvAcc.id}`, mobile: iptvAcc.iptv_mobile || activeCustomer.mobile, name: activeCustomer.full_name }, silent === true);
             await fetchCustomerDetails(activeCustomerId, true);
           }}
         />
@@ -2975,7 +3122,23 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                   <Text style={{ fontSize: isMobile ? 12 : 13, fontWeight: '700', color: '#2563eb' }}>Verify Aadhaar</Text>
                 </TouchableOpacity>
               ) : null}
-              {currentInternetAccount && !currentInternetAccount.open_recharge && !isRadiusVerified(currentInternetAccount) ? (!can(user, 'internet.verify') ? null :
+              {currentInternetAccount?.booked_renewal ? (
+                // a renewal booked for the expiry (Internet Auto-Renewals): nothing else until it has run
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#eff6ff', borderWidth: 1, borderColor: '#bfdbfe', paddingHorizontal: isMobile ? 10 : 14, paddingVertical: isMobile ? 6 : 8, borderRadius: 10, maxWidth: isMobile ? '100%' : 460 }}>
+                  <Feather name="calendar" size={isMobile ? 14 : 18} color="#1d4ed8" />
+                  <View style={{ flexShrink: 1 }}>
+                    <Text style={{ fontSize: isMobile ? 12 : 13, fontWeight: '800', color: '#1d4ed8' }}>
+                      Renewal scheduled{currentInternetAccount.booked_renewal.plan ? ` · ${currentInternetAccount.booked_renewal.plan}` : ''}
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: '#1e40af' }}>
+                      From {formatApiDate(currentInternetAccount.booked_renewal.starts)}
+                      {currentInternetAccount.booked_renewal.ends ? ` till ${formatApiDate(currentInternetAccount.booked_renewal.ends)}` : ''}
+                      {currentInternetAccount.booked_renewal.amount !== null && currentInternetAccount.booked_renewal.amount !== undefined ? ` · ₹${Number(currentInternetAccount.booked_renewal.amount).toFixed(2)} paid` : ''}
+                    </Text>
+                    <Text style={{ fontSize: 11, color: '#64748b' }}>No renewal or plan change until it has run.</Text>
+                  </View>
+                </View>
+              ) : currentInternetAccount && !currentInternetAccount.open_recharge && !isRadiusVerified(currentInternetAccount) ? (!can(user, 'internet.verify') ? null :
                 <TouchableOpacity
                   style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#2563eb', paddingHorizontal: isMobile ? 11 : 16, paddingVertical: isMobile ? 6 : 10, borderRadius: 8 }}
                   onPress={() => setVerifyCustReq(currentInternetAccount)}
@@ -3030,7 +3193,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                 </>
               ) : null}
               {/* Change plan: its own button while the account is running */}
-              {currentInternetAccount && !currentInternetAccount.open_recharge && !readOnlyViewer
+              {currentInternetAccount && !currentInternetAccount.open_recharge && !currentInternetAccount.booked_renewal && !readOnlyViewer
                 && defaultRechargeType({ expiration: currentInternetAccount.expiration }) === 'advance'
                 && isRadiusVerified(currentInternetAccount) && !aadhaarBlocksRecharge(currentInternetAccount)
                 && canAny(user, [['internet.recharge'], ['combo.recharge']]) ? (
@@ -3844,6 +4007,12 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                       selected={isSelected}
                       onSelect={!isIptv && !limitedStaff && !isMidDistributor ? () => bulkPick(cust) : undefined}
                       onOpen={() => handleOpenSubscriberScreen(cust)}
+                      onRecharge={limitedStaff && !can(user, isIptv ? 'iptv.recharge' : 'internet.recharge') ? undefined : () => {
+                        handleOpenSubscriberScreen(cust);
+                        if (cust.cust_id !== null && cust.cust_id !== undefined && cust.cust_id !== '') {
+                          setPendingRecharge(isIptv ? { kind: 'iptv', id: cust.iptv_id } : { kind: 'internet', id: cust.internet_id });
+                        }
+                      }}
                       openLabel="View"
                       cells={[
                         { label: cust.is_combo ? 'Combo plan' : 'Plan', value: cust.package_name, sub: [cust.subplan_name, cust.auto_renew ? 'Auto-renew' : null].filter(Boolean).join(' · ') },

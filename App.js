@@ -27,6 +27,7 @@ import { AuthLogsScreen } from './src/screens/AuthLogsScreen';
 import { ComplaintsScreen } from './src/screens/ComplaintsScreen';
 import { LeadsScreen } from './src/screens/LeadsScreen';
 import { BackupsScreen } from './src/screens/BackupsScreen';
+import { UpdatesScreen } from './src/screens/UpdatesScreen';
 import { LoginDomainsScreen } from './src/screens/LoginDomainsScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { StaffScreen } from './src/screens/StaffScreen';
@@ -106,7 +107,7 @@ const VALID_TABS = [
   'wallet', 'nas', 'ip_pools', 'nms', 'auth_logs', 'complaints', 'leads',
   'backups', 'login_domains', 'staff', 'attendance', 'activity', 'plan_margins',
   'packages_internet', 'packages_iptv', 'packages_ott', 'packages_combo', 'payment_gateways',
-  'transactions', 'txn_margins', 'txn_all', 'txn_statement',
+  'transactions', 'txn_margins', 'txn_all', 'txn_statement', 'updates',
 ];
 
 export default function App() {
@@ -617,7 +618,7 @@ function MainApp() {
         }
         return <DhcpDevicesScreen user={user} refreshSignal={globalRefreshKey} />;
       case 'internet_renewals':
-        return <InternetRenewalsScreen refreshSignal={globalRefreshKey} />;
+        return <InternetRenewalsScreen refreshSignal={globalRefreshKey} user={user} />;
       case 'operator_usage':
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') === 'operator') {
           return <DashboardScreen user={user} refreshSignal={globalRefreshKey} dataSignal={dataVersion} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
@@ -652,6 +653,10 @@ function MainApp() {
         // super admin only (the API checks it too)
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') return null;
         return <BackupsScreen user={user} refreshSignal={globalRefreshKey} />;
+      case 'updates':
+        // super admin only (the API checks it too)
+        if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') return null;
+        return <UpdatesScreen refreshSignal={globalRefreshKey} />;
       case 'login_domains':
         // super admin only (the API checks it too)
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') return null;
@@ -757,6 +762,8 @@ function MainApp() {
         return { title: 'Leads', subtitle: 'Prospective customers' };
       case 'backups':
         return { title: 'Backups', subtitle: 'KYC documents and database backups on Google Drive' };
+      case 'updates':
+        return { title: 'Updates', subtitle: 'Changes and fixes asked for - documents, status and dates' };
       case 'login_domains':
         return { title: 'Login Domains', subtitle: 'Who can log in on which website' };
       case 'auth_logs':
@@ -766,7 +773,7 @@ function MainApp() {
       case 'transactions':
         return { title: 'Renewals', subtitle: 'Every recharge, as it was when it was paid' };
       case 'txn_margins':
-        return { title: 'Margins', subtitle: 'What your wallet earned on the recharges below you' };
+        return { title: 'Distributor Shares', subtitle: 'What your wallet earned on the recharges below you' };
       case 'txn_all':
         return { title: 'All transactions', subtitle: '' };
       case 'txn_statement':
@@ -840,6 +847,7 @@ function MainApp() {
                   handleLogout();
                 }}
                 isCollapsed={false}
+                inDrawer
                 onToggleCollapse={() => setSidebarOpenMobile(false)}
               />
             </View>
