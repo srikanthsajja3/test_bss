@@ -3,7 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity, TextInput, ActivityIndicator,
 import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../../constants/theme';
 import { OneBssApi } from '../../services/oneBssApi';
-import { ModalShell, Btn, KV, Note, iptvLabel } from '../internet/shared';
+import { ModalShell, Btn, KV, Note, iptvLabel, NewExpiryRow } from '../internet/shared';
 import { NoCancelNote } from '../BilingualNote';
 import { parseApiDate, formatApiDate } from '../CustomerAccountsOverview';
 import { FtaIncluded } from './FtaIncluded';
@@ -108,6 +108,81 @@ const PackList = ({ packs, mode, isSelected, onPress, disabled, emptyText, searc
  *
  * Props: visible, onClose, account (raw iptv_accounts[i]), onConfirm(subPlanIds) -> Promise<boolean>
  */
+// days from today (day 1) to the date of `exp`, inclusive (min 2, as Pioneer)
+const daysTo = (exp) => {
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const e = new Date(String(exp || '').slice(0, 10) + 'T00:00:00');
+  if (Number.isNaN(e.getTime())) return 0;
+  const n = Math.round((e - t) / 86400000) + 1;
+  return n >= 1 ? Math.max(2, n) : 0;
+};
+
+/**
+ * Combo packs for an expired STB whose internet is running: only the IPTV is renewed, till the
+ * internet's expiry, and the two become that combo (iptv_combo_recharge.php). The internet is
+ * moved to the combo's package first (expiry kept) when it is on another one. Fewer internet
+ * days than the grace period: not offered - the full combo is renewed from the internet account.
+ */
+const ComboPacks = ({ account, onPick, busy }) => {
+  const [d, setD] = useState(null);
+  const [sel, setSel] = useState(null);
+  useEffect(() => {
+    let live = true;
+    setD(null); setSel(null);
+    OneBssApi.getBulkIptvOptions([account.id]).then((res) => {
+      if (!live || !res.ok || res.data?.success === false) return;
+      const it = (res.data.items || [])[0];
+      const o = it ? (res.data.operators || {})[String(it.partner_id)] : null;
+      if (!it || !o || !(o.combos || []).length) return;
+      const inet = it.internet && it.internet.is_active ? it.internet : null;
+      const days = inet ? daysTo(inet.expiration) : 0;
+      const grace = Number(o.grace_days || 5);
+      const ftaM = o.fta && !o.fta.included ? Number(o.fta.price || 0) : 0;
+      const combos = o.combos.map((c) => {
+        const ok = !!inet && days >= grace;
+        return {
+          ...c, allowed: ok, days,
+          reason: ok ? null : !inet ? 'Internet is not active' : `Internet ends in ${days} day${days === 1 ? '' : 's'} (under the ${grace}-day grace period) — renew the full combo from the internet account`,
+          price: Math.round((c.iptv_part * days / c.full_days + (c.fta_on_top ? ftaM * days / 30 : 0)) * 100) / 100,
+          change_internet: !!inet && (Number(inet.package_id) !== Number(c.internet_plan_id) || Number(inet.subplan_id) !== Number(c.internet_sub_plan_id)),
+        };
+      });
+      setD({ internet: it.internet, days, combos });
+    });
+    return () => { live = false; };
+  }, [account?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!d) return null;
+  const c = d.combos.find((x) => x.combo_id === sel) || null;
+  return (
+    <View style={[styles.alignBox, { borderColor: '#fed7aa', backgroundColor: '#fff7ed' }]}>
+      <Text style={[styles.alignTitle, { color: '#c2410c' }]}>Combo packs · matched with internet {d.internet?.username || ''}</Text>
+      <Text style={styles.muted}>Only the IPTV is renewed, till the internet expiry ({formatApiDate(d.internet?.expiration)}), and the two become this combo.</Text>
+      <View style={{ gap: 6, marginTop: 8 }}>
+        {d.combos.map((x) => {
+          const on = sel === x.combo_id;
+          return (
+            <TouchableOpacity key={x.combo_id} disabled={!x.allowed || busy} onPress={() => setSel(on ? null : x.combo_id)}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: 10, borderWidth: 1.5, backgroundColor: '#ffffff',
+                borderColor: on ? '#ea580c' : '#e2e8f0', opacity: x.allowed ? 1 : 0.6 }}>
+              <Feather name={on ? 'check-circle' : 'circle'} size={16} color={on ? '#ea580c' : '#94a3b8'} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: '#0f172a' }} numberOfLines={2}>{x.label}</Text>
+                <Text style={styles.muted}>{x.allowed ? `${x.days} days · New expiry: ${formatApiDate(d.internet?.expiration)}` : x.reason}</Text>
+              </View>
+              {x.allowed ? <Text style={{ fontSize: 14, fontWeight: '800', color: '#0f172a' }}>₹{x.price.toFixed(2)}</Text> : null}
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+      {c ? (
+        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginTop: 10 }}>
+          <Btn label={`Renew IPTV with this combo · ₹${c.price.toFixed(2)}`} kind="orange" icon="check" loading={busy} disabled={busy} onPress={() => onPick(c)} />
+        </View>
+      ) : null}
+    </View>
+  );
+};
+
 export const IptvRechargeModal = ({ visible, inline = false, onClose, account, onConfirm }) => {
   const { width } = useWindowDimensions();
   const wide = width >= 920;
@@ -428,6 +503,7 @@ export const IptvRechargeModal = ({ visible, inline = false, onClose, account, o
           </View>
           <KV label="Period" value={`${isAdvance ? formatApiDate(toYmdHms(start)) : 'Today'} → ${formatApiDate(toYmdHms(end))}`} />
           <KV label="Duration" value={months ? `${months} month${months > 1 ? 's' : ''} (${days} days)` : `${days} days${period?.mode === 'internet' ? ' (till the internet expiry)' : ''}`} />
+          <NewExpiryRow value={end} note={isAdvance ? `After ${formatApiDate(toYmdHms(start))}` : 'Starts today'} />
 
         </>
       )}
@@ -460,6 +536,27 @@ export const IptvRechargeModal = ({ visible, inline = false, onClose, account, o
         {/* paid-till date when the STB is paid for longer than Pioneer shows, else Pioneer's expiry */}
         <KV label="Current expiry" value={stb?.expected_expiry ? formatApiDate(stb.expected_expiry) : expiry ? formatApiDate(stb?.expiration || account.expriration) : 'Not active'} />
       </View>
+
+      {/* expired STB, internet running: the combo packs of its internet (IPTV only, bound as the combo) */}
+      {!loading && !isAdvance && account?.id ? (
+        <ComboPacks account={account} busy={submitting} onPick={async (c) => {
+          const ok0 = await confirmDialog({
+            title: 'Renew the IPTV with this combo?',
+            description: 'The amount is debited from the wallet as soon as you continue. The STB and the internet become this combo.',
+            lines: [['STB', iptvLabel(account)], ['Combo', c.label], ['Days', `${c.days} (till the internet expiry)`], ['Amount', money(c.price)]],
+            notes: c.change_internet ? [{ title: 'Internet package', text: 'The internet is moved to the combo\'s package first; its expiry stays the same.' }] : null,
+            confirmLabel: 'Yes, renew',
+          });
+          if (!ok0) return;
+          setSubmitting(true);
+          try {
+            const ok = await onConfirm([], { comboId: c.combo_id });
+            if (ok) onClose();
+          } finally {
+            setSubmitting(false);
+          }
+        }} />
+      ) : null}
 
       {/* the period: till an internet account's expiry, or 1 / 3 / 6 / 12 months */}
       {!loading && (internetAccounts.length > 0 || monthOptions.length > 0) ? (

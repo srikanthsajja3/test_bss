@@ -3,7 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, ScrollView
 import { Feather } from '@expo/vector-icons';
 import { COLORS } from '../../constants/theme';
 import { OneBssApi } from '../../services/oneBssApi';
-import { ModalShell, Btn, KV, Note, SearchSelect } from '../internet/shared';
+import { ModalShell, Btn, KV, Note, SearchSelect, NewExpiryRow, addDays } from '../internet/shared';
 import { NoCancelNote } from '../BilingualNote';
 import { formatApiDate } from '../CustomerAccountsOverview';
 import { confirmDialog } from '../confirm/confirmDialog';
@@ -149,6 +149,9 @@ export const OttRechargeModal = ({ visible, inline = false, onClose, account, on
           <KV label={isAdvance ? 'Renewing' : 'Package'} value={`${plan.plan_name} · ${plan.duration}`} bold />
           {plan.screens ? <KV label="Screens" value={String(plan.screens)} /> : null}
           <KV label="Price" value={money(plan.price)} bold />
+          {Number(plan.validity_days) > 0 ? (
+            <NewExpiryRow value={addDays(isAdvance ? acc?.expiration : null, plan.validity_days)} note={isAdvance ? `After ${formatApiDate(acc.expiration)}` : 'Starts today'} />
+          ) : null}
         </View>
       ) : null}
     </View>

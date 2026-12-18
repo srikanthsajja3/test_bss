@@ -9,6 +9,9 @@ import { formatApiDate } from '../components/CustomerAccountsOverview';
 import { TagPills } from '../components/internet/shared';
 import { ColSearch, ColSelect, ColDateRange, FilterCell, dateRangeParams } from '../components/ColumnFilters';
 import { OperatorFilterButton } from '../components/OperatorFilterButton';
+import { BulkOperationsMenu, BulkComboRechargeModal } from '../components/internet/BulkOperations';
+import { can } from '../services/staffAccess';
+import { toast } from '../components/toast/toast';
 
 // Combo subscribers (combo_users.php): every internet account renewed with a combo - its latest
 // combo (Plan / Sub plan), the STB / OTT with it, and whether it is still running.
@@ -51,6 +54,17 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const seq = useRef(0);
+  const [reload, setReload] = useState(0); // after a bulk renewal
+  // Bulk Operations: ticked combo customers { [internet_id]: row }, kept across pages
+  const isMidDistributor = user?.role === 'admin' && !user?.is_top;
+  const canBulk = !isMidDistributor && can(user, 'combo.recharge');
+  const [sel, setSel] = useState({});
+  const selRows = Object.values(sel);
+  const [bulkMenu, setBulkMenu] = useState(false);
+  const [bulkOn, setBulkOn] = useState(false);
+  const rowOf = (r) => ({ internet_id: r.internet_id, iptv_id: r.iptv_id, ott_id: r.ott_id, combo_id: r.combo_id, combo_type: r.combo_type,
+    combo_name: r.combo_name, username: r.username, name: r.name, partner_id: r.partner_id, partner_name: r.operator });
+  const pick = (r) => setSel((cur) => { const n = { ...cur }; if (n[r.internet_id]) delete n[r.internet_id]; else n[r.internet_id] = rowOf(r); return n; });
 
   // filter row under the header (as on the Internet / IPTV / OTT lists) - filters on the server
   const EMPTY = { username: '', name: '', operator: '', plan: '', sub: '', part: '', expiry: null };
@@ -102,7 +116,7 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
       setCounts(res.data.counts || {});
       if (res.data.facets) { setPlans(res.data.facets.plans || []); setSubs(res.data.facets.subs || []); }
     });
-  }, [page, pageSize, debounced, status, type, colKey, refreshSignal]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [page, pageSize, debounced, status, type, colKey, refreshSignal, reload]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // the customer on the Internet page (their internet account opens)
   const open = (r) => {
@@ -129,6 +143,21 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
   const table = (
     <View style={{ flex: 1 }}>
       <View style={[styles.tr, styles.thRow]}>
+        {canBulk ? (
+          <TouchableOpacity
+            style={{ width: 26, alignItems: 'center' }}
+            title="Tick all on this page"
+            onPress={() => {
+              const allOn = rows.length > 0 && rows.every((r) => sel[r.internet_id]);
+              setSel((cur) => { const n = { ...cur }; rows.forEach((r) => { if (allOn) delete n[r.internet_id]; else n[r.internet_id] = rowOf(r); }); return n; });
+            }}
+          >
+            {(() => {
+              const k = rows.filter((r) => sel[r.internet_id]).length;
+              return <Feather name={k && k === rows.length ? 'check-square' : k ? 'minus-square' : 'square'} size={16} color={COMBO} />;
+            })()}
+          </TouchableOpacity>
+        ) : null}
         <Text style={[styles.th, { flex: 1.3, minWidth: 120 }]}>Username</Text>
         <Text style={[styles.th, { flex: 0.9, minWidth: 100 }]}>Status</Text>
         <Text style={[styles.th, { flex: 1.5, minWidth: 150 }]}>Customer</Text>
@@ -139,6 +168,7 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
         <Text style={[styles.th, { flex: 1.4, minWidth: 140 }]}>Valid till</Text>
       </View>
       <View style={styles.filterRow}>
+        {canBulk ? <View style={{ width: 26 }} /> : null}
         <FilterCell flex={1.3} minWidth={120}><ColSearch value={cf.username} onChange={(v) => setCol('username', v)} placeholder="Username" /></FilterCell>
         <FilterCell flex={0.9} minWidth={100}>
           <ColSelect value={status === 'all' ? '' : status} options={CHIPS.filter((c) => c.id !== 'all').map((c) => ({ value: c.id, label: c.label }))} onChange={(v) => setStatus(v || 'all')} placeholder="Status" />
@@ -166,7 +196,12 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
       {rows.length === 0 ? empty : rows.map((r) => {
         const st = statusPill(r);
         return (
-          <View key={r.internet_id} style={styles.tr}>
+          <View key={r.internet_id} style={[styles.tr, sel[r.internet_id] && { backgroundColor: '#fff7ed' }]}>
+            {canBulk ? (
+              <TouchableOpacity style={{ width: 26, alignItems: 'center' }} onPress={() => pick(r)}>
+                <Feather name={sel[r.internet_id] ? 'check-square' : 'square'} size={16} color={sel[r.internet_id] ? COMBO : '#94a3b8'} />
+              </TouchableOpacity>
+            ) : null}
             <View style={{ flex: 1.3, minWidth: 120 }}>
               <TouchableOpacity onPress={() => open(r)} disabled={!r.cust_id}>
                 <Text style={[styles.link, !r.cust_id && { color: COLORS.textMain, textDecorationLine: 'none' }]} numberOfLines={1}>{r.username}</Text>
@@ -234,6 +269,23 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
               </TouchableOpacity>
             ))}
           </ScrollView>
+          {canBulk ? (
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TouchableOpacity
+                style={[styles.bulkBtn, !selRows.length && { opacity: 0.6 }]}
+                onPress={() => (selRows.length ? setBulkMenu(true) : toast.info(layoutMode === 'cards' ? 'Switch to Table and tick the customers first.' : 'Tick the customers first (the box at the start of each row).'))}
+              >
+                <Feather name="layers" size={14} color="#ffffff" />
+                <Text style={styles.bulkBtnText}>Bulk Operations{selRows.length ? ` (${selRows.length})` : ''}</Text>
+              </TouchableOpacity>
+              {selRows.length ? (
+                <TouchableOpacity style={[styles.bulkBtn, { backgroundColor: '#64748b' }]} onPress={() => setSel({})}>
+                  <Feather name="x" size={14} color="#ffffff" />
+                  <Text style={styles.bulkBtnText}>Clear</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
           <LayoutSwitch value={layoutMode} onChange={setLayoutMode} compact={isMobile} />
         </View>
       </View>
@@ -295,11 +347,24 @@ export const ComboSubscribersScreen = ({ user, refreshSignal = 0 }) => {
           </ScrollView>
         )}
       </View>
+      <BulkOperationsMenu
+        visible={bulkMenu}
+        count={selRows.length}
+        canMigrate={false}
+        canRenew={canBulk}
+        canChangePackage={false}
+        renewSub="Same combo, any duration"
+        onClose={() => setBulkMenu(false)}
+        onPick={() => { setBulkMenu(false); setBulkOn(true); }}
+      />
+      <BulkComboRechargeModal visible={bulkOn} rows={selRows} onClose={() => setBulkOn(false)} onDone={() => { setSel({}); setReload((n) => n + 1); }} />
     </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
+  bulkBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, height: 34, borderRadius: 8, backgroundColor: COMBO },
+  bulkBtnText: { color: '#ffffff', fontSize: 12.5, fontWeight: '700' },
   card: { backgroundColor: '#ffffff', borderRadius: 12, borderWidth: 1, borderColor: '#e2e8f0', padding: 14 },
   searchBox: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 40, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#f8fafc' },
   searchInput: { flex: 1, minWidth: 0, fontSize: 13, color: COLORS.textMain, outlineStyle: 'none' },

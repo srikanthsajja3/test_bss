@@ -855,7 +855,7 @@ export const OnlineRechargeBox = ({ customer, readOnly = false, canOnlineAccess 
   );
 };
 
-export const CustomerAccountsOverview = ({ customer, loading = false, syncing = false, syncState = null, onBack, onOpenDetails, onInternetRecharge, onChangePlan = null, onIptvRecharge, onVerify, onVerifyCustomer, onRefresh, onModifyMobile: onModifyMobileProp, onAddIptv, onComboRecharge: onComboRechargeProp, onComboOttRecharge: onComboOttRechargeProp, onComboTriRecharge: onComboTriRechargeProp, onRecheck, onOttRecharge, onAddOtt: onAddOttProp, onOttDeactivate, onUnlinkIptv, readOnly = false, operatorNames = {}, autoAddIptv = false, onAutoAddDone = null, canRename = true, canMerge = true, canOnlineAccess = true, canLocation = true, canAppLogin = true, canAppLoginEdit = true }) => {
+export const CustomerAccountsOverview = ({ customer, loading = false, syncing = false, syncState = null, onBack, onOpenDetails, onInternetRecharge, onChangePlan = null, onIptvRecharge, onVerify, onVerifyCustomer, onRefresh, onModifyMobile: onModifyMobileProp, onAddIptv, onComboRecharge: onComboRechargeProp, onComboOttRecharge: onComboOttRechargeProp, onComboTriRecharge: onComboTriRechargeProp, onRecheck, onOttRecharge, onAddOtt: onAddOttProp, onOttDeactivate, onUnlinkIptv, readOnly = false, operatorNames = {}, autoAddIptv = false, onAutoAddDone = null, canRename = true, canMerge = true, canOnlineAccess = true, canLocation = true, canAppLogin = true, canAppLoginEdit = true, bottomSection = null }) => {
   // Admins (super distributor / distributor / sub distributor) only view: no recharge, edits or adds.
   const onModifyMobile = readOnly ? null : onModifyMobileProp;
   const onComboRecharge = readOnly ? null : onComboRechargeProp;
@@ -1575,6 +1575,8 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
         </View>
       </Modal>
 
+      {/* e.g. the Customer Wallet (super admin only) */}
+      {bottomSection ? <View style={{ paddingHorizontal: 16, paddingBottom: 24 }}>{bottomSection}</View> : null}
     </ScrollView>
   );
 };

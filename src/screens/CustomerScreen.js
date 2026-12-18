@@ -5,7 +5,7 @@ import { COLORS, GLASS_CARD_INTERACTIVE } from '../constants/theme';
 import { OneBssApi, setApiConfig, newClientRef, decodeJwt } from '../services/oneBssApi';
 import { MobileChangeModal, mobileChangeAccounts, mobileChangeEnabled, mobileChangeOk, mobileChangeKind } from '../components/MobileChangeModal';
 import { IptvBranchModal } from '../components/IptvBranchModal';
-import { BulkOperationsMenu, BulkMigrateModal, BulkRechargeModal } from '../components/internet/BulkOperations';
+import { BulkOperationsMenu, BulkMigrateModal, BulkRechargeModal, BulkIptvRechargeModal } from '../components/internet/BulkOperations';
 import { toast } from '../components/toast/toast';
 import { confirmDialog } from '../components/confirm/confirmDialog';
 import { AddCustomerScreen } from './AddCustomerScreen';
@@ -32,6 +32,7 @@ import { ScrollTabs } from '../components/ScrollTabs';
 import { ColSearch, ColSelect, ColDateRange, FilterCell, TABLE_GUTTER, dateRangeParams } from '../components/ColumnFilters';
 import { CustomerDevicesModal } from '../components/CustomerDevicesModal';
 import { CustomerTransactionsPanel } from '../components/CustomerTransactionsPanel';
+import { CustomerWalletPanel } from './CustomerWalletScreen';
 import { OnlineSessionPanel } from '../components/internet/OnlineSessionPanel';
 import { IptvImportModal } from '../components/iptv/IptvImportModal';
 import { IptvLinkModal } from '../components/iptv/IptvLinkModal';
@@ -383,6 +384,7 @@ const INT_COLS = {
   expiry: col(175, 1), registered: col(115, 0.5), actions: col(150, 0.3),
 };
 const IPTV_COLS = {
+  check: { width: 34, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
   stb: col(155, 1.3), status: col(110, 0.5), name: col(190, 1.6), mobile: col(140, 0.8),
   operator: col(170, 1.6), branch: col(140, 1.2), plan: col(150, 1.3), subplan: col(115, 0.6),
   expiry: col(175, 1), registered: col(115, 0.5), actions: col(90, 0.3),
@@ -468,6 +470,19 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
   const [bulkMenu, setBulkMenu] = useState(false);
   const [bulkOp, setBulkOp] = useState(null); // 'migrate' | 'recharge'
   const bulkRows = Object.values(bulkSel);
+  // Bulk Operations (IPTV list): ticked STBs { [iptv_id]: row }
+  const [iptvSel, setIptvSel] = useState({});
+  const iptvRows = Object.values(iptvSel);
+  const iptvRowOf = (c) => ({ iptv_id: c.iptv_id, stb_box: c.stb_box || c.pioneer_stb_id || '', full_name: c.full_name || c.name || '', partner_id: c.partner_id });
+  const iptvPick = (c) => {
+    if (c.iptv_id === undefined || c.iptv_id === null) return;
+    setIptvSel((cur) => {
+      const next = { ...cur };
+      if (next[c.iptv_id]) delete next[c.iptv_id]; else next[c.iptv_id] = iptvRowOf(c);
+      return next;
+    });
+  };
+  const canIptvBulk = !isMidDistributor && can(user, 'iptv.recharge');
   const bulkPick = (cust) => {
     const id = cust.internet_id;
     if (id === undefined || id === null) return;
@@ -1339,7 +1354,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
   // timeout, server error without our own result) we do NOT report "failed" — the provider may
   // already have renewed. We ask recharge_status.php until we know what really happened.
   // Returns true when the dialog can close.
-  const runRecharge = async ({ kind, id, planId, subPlanId, subPlanIds, label, internetId, months }, type = 'recharge') => {
+  const runRecharge = async ({ kind, id, planId, subPlanId, subPlanIds, label, internetId, months, comboId = null }, type = 'recharge') => {
     const hasPlan = kind === 'iptv' ? Array.isArray(subPlanIds) && subPlanIds.length > 0 : kind === 'ott' ? !!subPlanId : !!planId;
     if (!id || !hasPlan) {
       toast.error(`Cannot recharge ${label}: plan details missing on this account.`);
@@ -1368,7 +1383,9 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
 
     let res;
     try {
-      res = kind === 'iptv'
+      res = kind === 'iptv' && comboId
+        ? await OneBssApi.rechargeIptvCombo(id, comboId, clientRef)
+        : kind === 'iptv'
         ? await OneBssApi.rechargeIptvAccount(id, subPlanIds, clientRef, internetId, months)
         : kind === 'ott'
         ? await OneBssApi.rechargeOtt(id, subPlanId, clientRef, internetId)
@@ -1742,6 +1759,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       kind: 'iptv',
       id: acc.id,
       subPlanIds,
+      comboId: opts.comboId || null, // a combo pack: IPTV only, till the internet expiry, bound as the combo
       // the internet account the IPTV dates follow - or a fixed 1 / 3 / 6 / 12 months
       internetId: opts.months ? null : (opts.internetId || hubInternetId || null),
       months: opts.months || null,
@@ -1809,14 +1827,23 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         ott && data.ott?.expected_expiry ? `OTT till ${formatApiDate(data.ott.expected_expiry)}` : null,
       ].filter(Boolean).join(', ');
       const amt = data.amount !== undefined ? ` ₹${Number(data.amount).toFixed(2)} debited.` : '';
-      toast.success(`Combo ${combo.combo_name} renewed for ${label}.${amt}${exp ? ` ${exp}.` : ''}`, { autoClose: 9000 });
+      toast.success(`Combo ${combo.combo_name} ${combo.mode === 'switch' ? 'is now on' : 'renewed for'} ${label}.${amt}${exp ? ` ${exp}.` : ''}`, { autoClose: 9000 });
       refreshBoth();
       return true;
     };
 
     let res;
     try {
-      res = await OneBssApi.rechargeCombo({ internetId: internet.internet_id, iptvId: iptv.id, ottId: ott ? ott.id : null, comboId: combo.combo_id, addonSubPlanIds: addonIds, clientRef });
+      // what the combo does for this pair (combo_recharge_options.php): IPTV only matched to the
+      // internet, another combo now with the expiry kept, or the usual combo renewal
+      res = combo.mode === 'iptv_only'
+        ? await OneBssApi.rechargeIptvCombo(iptv.id, combo.combo_id, clientRef, internet.internet_id)
+        : combo.mode === 'switch'
+        ? await OneBssApi.changePlan({ action: 'switch', internet_id: internet.internet_id, type: 'combo', combo_id: combo.combo_id, client_ref: clientRef })
+        // Internet + IPTV + OTT with the internet running and the OTT not: all three start today
+        : combo.mode === 'restart'
+        ? await OneBssApi.changePlan({ internet_id: internet.internet_id, type: 'combo', combo_id: combo.combo_id, iptv_id: iptv.id, ...(ott ? { ott_id: ott.id } : {}), client_ref: clientRef })
+        : await OneBssApi.rechargeCombo({ internetId: internet.internet_id, iptvId: iptv.id, ottId: ott ? ott.id : null, comboId: combo.combo_id, addonSubPlanIds: addonIds, clientRef });
     } catch (e) {
       res = { ok: false, status: 0, data: {} };
     }
@@ -2015,6 +2042,14 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         visible={!!hubFor}
         account={hubFor}
         startKind={hubStart}
+        onChangePlanDone={() => {
+          // Change plan paid from the Renewal page itself
+          flowDoneRef.current = true;
+          if (activeCustomerId !== null) fetchCustomerDetails(activeCustomerId, true);
+          try {
+            window.dispatchEvent(new Event('onebss:wallet-changed'));
+          } catch (e) {}
+        }}
         onClose={() => { setHubFor(null); hubBackRef.current = null; if (inline) setFlowInline(false); }}
         onPick={(choice) => {
           // Back returns to the Recharge choices, unless Renewal went straight on (nothing to choose)
@@ -2892,6 +2927,12 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         canAppLogin={can(user, 'internet.customer_login', 'view')}
         canAppLoginEdit={can(user, 'internet.customer_login', 'edit')}
         canLocation={can(user, 'internet.location', 'edit')}
+        bottomSection={isSuperAdmin(user) && can(user, 'customer_wallet.view', 'view') && activeCustomer?.cust_id ? (
+          <View style={{ gap: 8, marginTop: 8 }}>
+            <Text style={{ fontSize: 15, fontWeight: '800', color: '#0f172a' }}>Customer Wallet <Text style={{ fontSize: 12, fontWeight: '600', color: '#7c3aed' }}>· super admin only</Text></Text>
+            <CustomerWalletPanel custId={activeCustomer.cust_id} user={user} compact />
+          </View>
+        ) : null}
       />
       {accountActionModals}
       </>
@@ -2920,7 +2961,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           onDeviceNameSaved={() => fetchCustomerDetails(activeCustomerId, true)}
           canRename={can(user, 'iptv.device_name', 'edit')}
           onChangeMobile={can(user, 'internet.mobile_change') && mobileChangeOk(iptvAcc)
-            ? () => (iptvAcc.mobile_change_no_stb || !String(iptvAcc.stb_box || '').trim()) ? toast.error('Mobile number change not possible, There is no STB assigned to change mobile number') : (() => { setModifyMobileAccId(null); setModifyMobileIptvId(iptvAcc.id); setModifyMobileKind(mobileChangeKind(iptvAcc, null)); setModifyMobileCust(activeCustomer); })() : null}
+            ? () => iptvAcc.mobile_change_no_stb ? toast.error('Mobile number change not possible now: this IPTV has a renewal waiting at IPTV for the STB (paid before the customer wallet). Change it once the STB is added.') : (() => { setModifyMobileAccId(null); setModifyMobileIptvId(iptvAcc.id); setModifyMobileKind(mobileChangeKind(iptvAcc, null)); setModifyMobileCust(activeCustomer); })() : null}
           onChangeBranch={can(user, 'iptv.branch') && Number(iptvAcc.branch_count || 0) > 1 ? () => setBranchIptv(iptvAcc) : null}
           onRefresh={() => fetchCustomerDetails(activeCustomerId, true)}
           canChangeStb={can(user, 'iptv.replace_stb')}
@@ -3202,19 +3243,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                   </TouchableOpacity>
                 </>
               ) : null}
-              {/* Change plan: its own button while the account is running */}
-              {currentInternetAccount && !currentInternetAccount.open_recharge && !currentInternetAccount.booked_renewal && !readOnlyViewer
-                && defaultRechargeType({ expiration: currentInternetAccount.expiration }) === 'advance'
-                && isRadiusVerified(currentInternetAccount) && !aadhaarBlocksRecharge(currentInternetAccount)
-                && canAny(user, [['internet.recharge'], ['combo.recharge']]) ? (
-                <TouchableOpacity
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#0f766e', paddingHorizontal: isMobile ? 11 : 16, paddingVertical: isMobile ? 6 : 10, borderRadius: 8 }}
-                  onPress={() => openChangePlan(currentInternetAccount, true)}
-                >
-                  <Feather name="trending-up" size={isMobile ? 12 : 14} color="#ffffff" />
-                  <Text style={{ fontSize: isMobile ? 12 : 13, fontWeight: '700', color: '#ffffff' }}>Change plan</Text>
-                </TouchableOpacity>
-              ) : null}
+              {/* no separate Change plan button: Renewal offers Schedule or Change plan for another package */}
             </View>
           )}
           </View>
@@ -3844,7 +3873,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
             onLinked={() => loadCustomerDataFromApi()}
           />
 
-          {viewMode !== 'iptv' && !isMidDistributor && canAny(user, [['internet.bulk_renew'], ['internet.migrate']]) ? (
+          {viewMode !== 'iptv' && !isMidDistributor && canAny(user, [['internet.bulk_renew'], ['internet.migrate'], ['internet.bulk_change_package']]) ? (
             <TouchableOpacity
               style={[styles.addCustomerHeaderBtn, { backgroundColor: '#1d4ed8' }, !bulkRows.length && { opacity: 0.6 }]}
               onPress={() => (bulkRows.length ? setBulkMenu(true) : toast.info('Tick the customers first (the box at the start of each row).'))}
@@ -3853,6 +3882,27 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
               <Text style={styles.addCustomerHeaderBtnText}>Bulk Operations{bulkRows.length ? ` (${bulkRows.length})` : ''}</Text>
             </TouchableOpacity>
           ) : null}
+          {viewMode === 'iptv' && canIptvBulk ? (
+            <TouchableOpacity
+              style={[styles.addCustomerHeaderBtn, { backgroundColor: '#7c3aed' }, !iptvRows.length && { opacity: 0.6 }]}
+              onPress={() => (iptvRows.length ? setBulkMenu(true) : toast.info('Tick the STBs first (the box at the start of each row).'))}
+            >
+              <Feather name="layers" size={14} color="#ffffff" />
+              <Text style={styles.addCustomerHeaderBtnText}>Bulk Operations{iptvRows.length ? ` (${iptvRows.length})` : ''}</Text>
+            </TouchableOpacity>
+          ) : null}
+          {iptvRows.length && viewMode === 'iptv' ? (
+            <TouchableOpacity style={[styles.addCustomerHeaderBtn, { backgroundColor: '#64748b' }]} onPress={() => setIptvSel({})}>
+              <Feather name="x" size={14} color="#ffffff" />
+              <Text style={styles.addCustomerHeaderBtnText}>Clear</Text>
+            </TouchableOpacity>
+          ) : null}
+          <BulkIptvRechargeModal
+            visible={bulkOp === 'iptv_recharge'}
+            rows={iptvRows}
+            onClose={() => setBulkOp(null)}
+            onDone={() => { setIptvSel({}); loadCustomerDataFromApi(); }}
+          />
           {bulkRows.length && viewMode !== 'iptv' ? (
             <TouchableOpacity style={[styles.addCustomerHeaderBtn, { backgroundColor: '#64748b' }]} onPress={() => setBulkSel({})}>
               <Feather name="x" size={14} color="#ffffff" />
@@ -3861,11 +3911,13 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           ) : null}
           <BulkOperationsMenu
             visible={bulkMenu}
-            count={bulkRows.length}
-            canMigrate={isSuperAdmin(user) && can(user, 'internet.migrate')}
-            canRenew={can(user, 'internet.bulk_renew')}
+            count={viewMode === 'iptv' ? iptvRows.length : bulkRows.length}
+            canMigrate={viewMode !== 'iptv' && isSuperAdmin(user) && can(user, 'internet.migrate')}
+            canRenew={viewMode === 'iptv' ? canIptvBulk : can(user, 'internet.bulk_renew')}
+            canChangePackage={viewMode !== 'iptv' && isSuperAdmin(user) && can(user, 'internet.bulk_change_package')}
+            renewSub={viewMode === 'iptv' ? 'Package and duration' : 'Current or a new package'}
             onClose={() => setBulkMenu(false)}
-            onPick={(k) => { setBulkMenu(false); setBulkOp(k); }}
+            onPick={(k) => { setBulkMenu(false); setBulkOp(viewMode === 'iptv' && k === 'recharge' ? 'iptv_recharge' : k); }}
           />
           <BulkMigrateModal
             visible={bulkOp === 'migrate'}
@@ -3875,6 +3927,13 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           />
           <BulkRechargeModal
             visible={bulkOp === 'recharge'}
+            rows={bulkRows}
+            onClose={() => setBulkOp(null)}
+            onDone={() => { setBulkSel({}); loadCustomerDataFromApi(); }}
+          />
+          <BulkRechargeModal
+            visible={bulkOp === 'change_package'}
+            mode="change"
             rows={bulkRows}
             onClose={() => setBulkOp(null)}
             onDone={() => { setBulkSel({}); loadCustomerDataFromApi(); }}
@@ -4069,6 +4128,26 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
             <View style={styles.tableHeader} dataSet={TABLE_GUTTER}>
               {viewMode === 'iptv' ? (
                 <>
+                  <TouchableOpacity
+                    style={IPTV_COLS.check}
+                    title="Tick all on this page"
+                    disabled={!canIptvBulk}
+                    onPress={() => {
+                      const pageRows = paginatedCustomers.filter((c) => c.iptv_id !== undefined && c.iptv_id !== null);
+                      const allOn = pageRows.length > 0 && pageRows.every((c) => iptvSel[c.iptv_id]);
+                      setIptvSel((cur) => {
+                        const next = { ...cur };
+                        pageRows.forEach((c) => { if (allOn) delete next[c.iptv_id]; else next[c.iptv_id] = iptvRowOf(c); });
+                        return next;
+                      });
+                    }}
+                  >
+                    {!canIptvBulk ? null : (() => {
+                      const pageRows = paginatedCustomers.filter((c) => c.iptv_id !== undefined && c.iptv_id !== null);
+                      const n = pageRows.filter((c) => iptvSel[c.iptv_id]).length;
+                      return <Feather name={n && n === pageRows.length ? 'check-square' : n ? 'minus-square' : 'square'} size={16} color="#7c3aed" />;
+                    })()}
+                  </TouchableOpacity>
                   <View style={IPTV_COLS.stb}><Text style={styles.th} numberOfLines={1}>STB / Box No.</Text></View>
                   <View style={IPTV_COLS.status}><Text style={styles.th} numberOfLines={1}>Status</Text></View>
                   <View style={IPTV_COLS.name}><Text style={styles.th} numberOfLines={1}>Full Name</Text></View>
@@ -4140,6 +4219,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
             <View style={[styles.excelFilterRow, searchOnly && { display: 'none' }]} dataSet={TABLE_GUTTER}>
               {viewMode === 'iptv' ? (
                 <>
+                  <View style={IPTV_COLS.check} />
                   <FilterCell style={IPTV_COLS.stb}>
                     <ColSearch value={colFilters.stb} onChange={(v) => setColFilter('stb', v)} placeholder="STB / Box" />
                   </FilterCell>
@@ -4361,7 +4441,10 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                   const stb = cust.stb_box || cust.pioneer_stb_id || `IPTV #${cust.iptv_id}`;
                   const rowKey = cust.id && cust.id !== 'iptv_undefined' ? cust.id : `iptv_row_${idx}_${cust.cust_id ?? idx}`;
                   return (
-                    <View key={rowKey} style={styles.tr}>
+                    <View key={rowKey} style={[styles.tr, iptvSel[cust.iptv_id] && { backgroundColor: '#f5f3ff' }]}>
+                      <TouchableOpacity style={IPTV_COLS.check} disabled={!canIptvBulk} onPress={() => iptvPick(cust)}>
+                        {!canIptvBulk ? null : <Feather name={iptvSel[cust.iptv_id] ? 'check-square' : 'square'} size={16} color={iptvSel[cust.iptv_id] ? '#7c3aed' : '#94a3b8'} />}
+                      </TouchableOpacity>
                       {/* STB / Box */}
                       <View style={IPTV_COLS.stb}>
                         <TouchableOpacity onPress={() => handleOpenSubscriberScreen(cust)} style={{ alignSelf: 'flex-start', maxWidth: '100%' }}>

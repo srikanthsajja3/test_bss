@@ -84,6 +84,10 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
         // Auto Renewals: Internet and IPTV under one option (the super admin has both)
         ...(isSuper ? [{ id: 'auto_renewals', label: 'Auto Renewals', icon: 'calendar' }] : [{ id: 'internet_renewals', label: 'Internet Auto-Renewals', icon: 'calendar' }]),
         ...(isSuper ? [{ id: 'payu_payments', label: 'Online Payments', icon: 'credit-card' }] : []),
+        // money of each recharge after the margins until it reaches the provider (super admin only)
+        ...(isSuper ? [{ id: 'customer_wallet', label: 'Customer Wallet', icon: 'archive' }] : []),
+        // a Super Distributor: IPTV grace days for Refresh / Retrack
+        ...(isTopAdmin ? [{ id: 'iptv_settings', label: 'IPTV Grace Days', icon: 'sliders' }] : []),
         // gateway accounts: the super admin and Super Distributors (is_top in the login token)
         ...(isSuper || isTopAdmin ? [{ id: 'payment_gateways', label: 'Payment Gateways', icon: 'key' }] : []),
         { id: 'staff', label: 'Staff & Roles', icon: 'user-check' },

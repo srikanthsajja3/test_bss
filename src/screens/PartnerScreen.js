@@ -126,6 +126,59 @@ const MobileChangeTile = ({ partner }) => {
   );
 };
 
+// IPTV grace period (Refresh / Retrack): fewer days left than this = the next month is renewed
+// first and both go together. Not set here = the one above (super distributor), else 5. Min 3.
+const GraceDaysTile = ({ partner }) => {
+  const pid = partner?.partner_id;
+  const [st, setSt] = useState(null);
+  const [val, setVal] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setSt(null);
+    OneBssApi.getIptvGraceDays(pid).then((res) => {
+      if (!live) return;
+      if (res.ok && res.data?.success) { setSt(res.data); setVal(String(res.data.grace_days)); } else setSt({ error: res.data?.message || 'Not available' });
+    });
+    return () => { live = false; };
+  }, [pid]);
+  const save = async () => {
+    const n = parseInt(val, 10);
+    if (!(n >= (st?.min || 3) && n <= 30)) { toast.warning(`Between ${st?.min || 3} and 30 days`); return; }
+    setBusy(true);
+    const res = await OneBssApi.saveIptvGraceDays(n, pid);
+    setBusy(false);
+    if (!res.ok || res.data?.success === false) { toast.error(res.data?.message || 'Could not save'); return; }
+    setSt((x) => ({ ...x, grace_days: n, own: n, is_default: false }));
+    toast.success(res.data?.message || 'Saved');
+  };
+  const changed = st && !st.error && String(st.grace_days) !== String(val);
+  return (
+    <View style={styles.pdTile}>
+      <View style={[styles.pdTileIcon, { backgroundColor: '#7c3aed18' }]}>
+        <Feather name="clock" size={16} color="#7c3aed" />
+      </View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={styles.pdTileLabel}>IPTV Grace Period</Text>
+        <Text style={styles.pdTileHint} numberOfLines={1}>
+          {!st ? 'Loading…' : st.error ? st.error : st.own ? 'Days · Refresh / Retrack' : 'Days · from the level above (default 5)'}
+        </Text>
+      </View>
+      {st && !st.error ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <TextInput value={val} onChangeText={(v) => setVal(v.replace(/[^0-9]/g, '').slice(0, 2))} keyboardType="number-pad"
+            style={{ width: 46, height: 30, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, textAlign: 'center', fontSize: 13, fontWeight: '700', color: '#0f172a', backgroundColor: '#ffffff' }} />
+          {changed ? (
+            <TouchableOpacity onPress={save} disabled={busy} style={{ height: 30, paddingHorizontal: 10, borderRadius: 8, backgroundColor: '#7c3aed', justifyContent: 'center' }}>
+              {busy ? <ActivityIndicator size="small" color="#ffffff" /> : <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '800' }}>Save</Text>}
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      ) : <ActivityIndicator size="small" color="#7c3aed" />}
+    </View>
+  );
+};
+
 const AadhaarForRechargeTile = ({ partner, onChanged }) => {
   const raw = partner?.aadhaar_required_for_recharge;
   const on = !(raw === 0 || raw === '0' || raw === false);
@@ -489,6 +542,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   const [comboGroupsReady, setComboGroupsReady] = useState(false);
   const [loadingComboPlans, setLoadingComboPlans] = useState(false);
   const [searchComboPlan, setSearchComboPlan] = useState('');
+  const [comboTypeFilter, setComboTypeFilter] = useState('all'); // all | iptv | ott | iptv_ott
   const [isComboModalOpen, setIsComboModalOpen] = useState(false);
   const [editingComboPlan, setEditingComboPlan] = useState(null);
   const [comboPlanOptions, setComboPlanOptions] = useState({ internet: [], iptv: [] });
@@ -3999,7 +4053,10 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   }
 
   if (comboPlansPartner) {
+    const comboTypeOf = (item) => (item.combo_type === 'ott' || item.combo_type === 'iptv_ott' ? item.combo_type : 'iptv');
+    const comboTypeCounts = comboPlans.reduce((m, it) => { m[comboTypeOf(it)] = (m[comboTypeOf(it)] || 0) + 1; return m; }, {});
     const filteredComboPlans = comboPlans.filter((item) => {
+      if (comboTypeFilter !== 'all' && comboTypeOf(item) !== comboTypeFilter) return false;
       const q = searchComboPlan.toLowerCase().trim();
       if (!q) return true;
       return (
@@ -4068,6 +4125,26 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
               </View>
             </View>
 
+            {/* quick filter by combo type */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+              {[
+                { k: 'all', label: 'All', n: comboPlans.length, color: '#0f766e' },
+                { k: 'iptv', label: 'IPTV Combo', n: comboTypeCounts.iptv || 0, color: '#db2777' },
+                { k: 'ott', label: 'OTT Combo', n: comboTypeCounts.ott || 0, color: '#0284c7' },
+                { k: 'iptv_ott', label: 'Triple Combo', n: comboTypeCounts.iptv_ott || 0, color: '#7c3aed' },
+              ].map((f) => {
+                const on = comboTypeFilter === f.k;
+                return (
+                  <TouchableOpacity key={f.k} onPress={() => setComboTypeFilter(f.k)}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999,
+                      borderWidth: 1, borderColor: on ? f.color : '#e2e8f0', backgroundColor: on ? f.color : '#ffffff' }}>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: on ? '#ffffff' : '#334155' }}>{f.label}</Text>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: on ? '#ffffff' : '#64748b' }}>{f.n}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
             {/* COMBO PLANS CARDS GRID */}
             {loadingComboPlans ? (
               <View style={{ padding: 40, alignItems: 'center' }}>
@@ -4127,7 +4204,9 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                         byPlan.get(k).push(c);
                       });
                       const q = searchComboPlan.toLowerCase().trim();
-                      const metas = comboPlanGroups.filter((g) => !q || g.plan_name.toLowerCase().includes(q) || byPlan.has(`g${g.plan_group_id}`));
+                      // plans with no sub plan yet are listed too - only those of the chosen combo type
+                      const metas = comboPlanGroups.filter((g) => (comboTypeFilter === 'all' || comboTypeOf(g) === comboTypeFilter)
+                        && (!q || g.plan_name.toLowerCase().includes(q) || byPlan.has(`g${g.plan_group_id}`)));
                       const keys = [...new Set([...metas.map((g) => `g${g.plan_group_id}`), ...byPlan.keys()])];
                       const rows = [];
                       keys.forEach((k) => {
@@ -4584,15 +4663,24 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                       <Feather name="chevron-right" size={16} color="#94a3b8" />
                     </TouchableOpacity>
                   ))}
-                  {pEdit ? <ProfileEditAccessTile partner={p} onChanged={(v) => setSelectedPartner((prev) => (prev ? { ...prev, profile_edit_allowed: v } : prev))} /> : null}
-                  {pKyc ? <AadhaarForRechargeTile partner={p} onChanged={(v) => setSelectedPartner((prev) => (prev ? { ...prev, aadhaar_required_for_recharge: v } : prev))} /> : null}
                 </View>
                 )}
-                {isOperatorPartner && pMobileChange ? (
-                  <View style={[styles.pdTileGrid, { marginTop: 10 }]}>
-                    <MobileChangeTile partner={p} />
-                  </View>
-                ) : null}
+              </View>
+              ) : null}
+
+              {/* PERMISSIONS: what this operator may do (switches) + the IPTV grace period */}
+              {!readOnly && (pEdit || pKyc || (isOperatorPartner && pMobileChange)) ? (
+              <View style={styles.pdSection}>
+                <View style={styles.pdSectionHead}>
+                  <Feather name="shield" size={16} color="#0f172a" />
+                  <Text style={styles.pdSectionTitle}>Permissions</Text>
+                </View>
+                <View style={styles.pdTileGrid}>
+                  {pEdit ? <ProfileEditAccessTile partner={p} onChanged={(v) => setSelectedPartner((prev) => (prev ? { ...prev, profile_edit_allowed: v } : prev))} /> : null}
+                  {pKyc ? <AadhaarForRechargeTile partner={p} onChanged={(v) => setSelectedPartner((prev) => (prev ? { ...prev, aadhaar_required_for_recharge: v } : prev))} /> : null}
+                  {isOperatorPartner && pMobileChange ? <MobileChangeTile partner={p} /> : null}
+                  {pMobileChange ? <GraceDaysTile partner={p} /> : null}
+                </View>
               </View>
               ) : null}
 

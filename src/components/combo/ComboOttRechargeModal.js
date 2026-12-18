@@ -7,7 +7,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, ScrollView } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { OneBssApi } from '../../services/oneBssApi';
-import { ModalShell, Btn, Note, aadhaarBlocksRecharge, SearchSelect, planTags } from '../internet/shared';
+import { ModalShell, Btn, Note, aadhaarBlocksRecharge, SearchSelect, planTags, NewExpiryRow, addDays } from '../internet/shared';
 import { NoCancelNote } from '../BilingualNote';
 import { groupCombos, comboPlanKey, comboDurationLabel } from './comboGroups';
 import { parseApiDate, formatApiDate } from '../CustomerAccountsOverview';
@@ -176,6 +176,7 @@ export const ComboOttRechargeModal = ({ visible, inline = false, onClose, custom
                         {combo.internet.plan_name}{combo.internet.sub_plan_name ? ` · ${combo.internet.sub_plan_name}` : ''} + {combo.ott.plan_name} · {combo.ott.duration}
                       </Text>
                     ) : null}
+                    {combo && Number(combo.internet?.validity) > 0 ? <NewExpiryRow value={addDays(null, combo.internet.validity)} note="Starts today" /> : null}
                   </>
                 );
               })()}

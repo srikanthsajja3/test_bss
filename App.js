@@ -20,6 +20,7 @@ import { DhcpDevicesScreen } from './src/screens/DhcpDevicesScreen';
 import { IptvRenewalsScreen } from './src/screens/IptvRenewalsScreen';
 import { PayuPaymentsScreen } from './src/screens/PayuPaymentsScreen';
 import { WalletScreen } from './src/screens/WalletScreen';
+import { CustomerWalletScreen, IptvGraceDaysCard } from './src/screens/CustomerWalletScreen';
 import { NasScreen } from './src/screens/NasScreen';
 import { NmsScreen } from './src/screens/NmsScreen';
 import { IpPoolsScreen } from './src/screens/IpPoolsScreen';
@@ -107,7 +108,7 @@ const VALID_TABS = [
   'wallet', 'nas', 'ip_pools', 'nms', 'auth_logs', 'complaints', 'leads',
   'backups', 'login_domains', 'staff', 'attendance', 'activity', 'plan_margins',
   'packages_internet', 'packages_iptv', 'packages_ott', 'packages_combo', 'payment_gateways',
-  'transactions', 'txn_margins', 'txn_all', 'txn_statement', 'updates',
+  'transactions', 'txn_margins', 'txn_all', 'txn_statement', 'updates', 'customer_wallet', 'iptv_settings',
 ];
 
 export default function App() {
@@ -665,6 +666,18 @@ function MainApp() {
         // super admin (and its staff) only — the API enforces it too
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') return null;
         return <AuthLogsScreen user={user} refreshSignal={globalRefreshKey} />;
+      case 'customer_wallet':
+        // super admin only (and its staff with customer_wallet.view)
+        if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') {
+          return <DashboardScreen user={user} refreshSignal={globalRefreshKey} dataSignal={dataVersion} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
+        }
+        return <CustomerWalletScreen user={user} refreshSignal={globalRefreshKey} />;
+      case 'iptv_settings':
+        return (
+          <View style={{ padding: 24, maxWidth: 720 }}>
+            <IptvGraceDaysCard />
+          </View>
+        );
       case 'payu_payments':
         // super admin only
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') {
@@ -770,6 +783,10 @@ function MainApp() {
         return { title: 'Auth Logs', subtitle: 'RADIUS login attempts (accept / reject) through a NAS' };
       case 'wallet':
         return { title: 'Wallet', subtitle: 'Add money and see your transactions' };
+      case 'customer_wallet':
+        return { title: 'Customer Wallet', subtitle: 'Super admin only - recharge money after the margins, until it reaches the provider' };
+      case 'iptv_settings':
+        return { title: 'IPTV Grace Days', subtitle: 'For Refresh / Retrack of IPTV paid before the STB was added' };
       case 'transactions':
         return { title: 'Renewals', subtitle: 'Every recharge, as it was when it was paid' };
       case 'txn_margins':

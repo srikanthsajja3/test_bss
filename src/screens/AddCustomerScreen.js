@@ -49,6 +49,10 @@ import { MacPhotoScanButton } from '../components/recharge/MacPhotoScanButton';
 import { toast } from '../components/toast/toast';
 import { groupCombos, comboDurationLabel } from '../components/combo/comboGroups';
 import { TagPills, planTags } from '../components/internet/shared';
+import { confirmDialog } from '../components/confirm/confirmDialog';
+
+// Aadhaar shown in groups of four ("1234 5678 9012"); only the 12 digits are kept
+const fmtAadhaar = (d) => String(d || '').replace(/(\d{4})(?=\d)/g, '$1 ');
 
 // ---------------------------------------------------------------------------
 // Config (same timings as the web InternetCustomerForm)
@@ -1759,7 +1763,12 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
   const header = (
     <View style={styles.screenControlHeader}>
       {onCancel ? (
-        <TouchableOpacity style={styles.backBtn} onPress={() => { handleCancelVerification(); onCancel(); }}>
+        <TouchableOpacity style={styles.backBtn} onPress={async () => {
+          // verified but not added yet: ask before the details are lost
+          if (inStep2 && !(await confirmDialog({ title: 'Not added yet', description: `The customer is not added yet. Stay and click "${mode === 'link' ? 'Add Internet Account' : 'Add Internet Customer'}" at the bottom to finish, or leave and lose the details on this page.`, cancelLabel: 'Stay', confirmLabel: 'Leave', primary: 'cancel' }))) return;
+          handleCancelVerification();
+          onCancel();
+        }}>
           <Feather name="arrow-left" size={16} color={COLORS.textMain} />
           <Text style={styles.backBtnText}>Back to Subscribers List</Text>
         </TouchableOpacity>
@@ -1770,16 +1779,26 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
     </View>
   );
 
-  const wrap = (children) => (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={[styles.content, { paddingHorizontal: isMobile ? 12 : 24, paddingVertical: isMobile ? 14 : 24 }]}
-      keyboardShouldPersistTaps="handled"
-    >
-      {header}
-      {children}
-    </ScrollView>
-  );
+  const wrap = (children, footer = null) => {
+    const sv = (
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={[styles.content, { paddingHorizontal: isMobile ? 12 : 24, paddingVertical: isMobile ? 14 : 24 }]}
+        keyboardShouldPersistTaps="handled"
+      >
+        {header}
+        {children}
+      </ScrollView>
+    );
+    if (!footer) return sv;
+    // a bar that stays at the bottom of the screen while the page scrolls
+    return (
+      <View style={{ flex: 1 }}>
+        {sv}
+        <View style={styles.stickyBar}>{footer}</View>
+      </View>
+    );
+  };
 
   // =========================================================
   // RENDER: gate on KYC mapping
@@ -1824,15 +1843,54 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
   // =========================================================
   // RENDER: STEP 2 — verified / manual
   // =========================================================
+  // verified / manual: the same page goes on - the verification turns into a status line and
+  // the customer details below become editable (no second page)
+  let statusBox = null;
+  let step2Details = null;
+  let footer = null;
+  let leave = onCancel;
+  let addDisabled = true;
   if (inStep2) {
     const masked = verification?.customer?.masked_aadhaar;
-    return wrap(
-      <View style={styles.card}>
+    addDisabled = submitting || !selectedPackage || !selectedSubPlanId || usernameBlocked;
+    // the customer is NOT added until the button is pressed: say so, and ask before leaving
+    leave = async () => {
+      const ok = await confirmDialog({
+        title: 'Not added yet',
+        description: `The customer is not added yet. Stay and click "${mode === 'link' ? 'Add Internet Account' : 'Add Internet Customer'}" at the bottom to finish, or leave and lose the details on this page.`,
+        cancelLabel: 'Stay',
+        confirmLabel: 'Leave',
+        primary: 'cancel',
+      });
+      if (ok && onCancel) onCancel();
+    };
+    footer = (
+      <View style={styles.stickyInner}>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.stickyTitle}>Not added yet</Text>
+          <Text style={styles.stickyText} numberOfLines={2}>Check the details, then click "{mode === 'link' ? 'Add Internet Account' : 'Add Internet Customer'}" to finish.</Text>
+        </View>
+        <TouchableOpacity style={[styles.primaryBtn, addDisabled && styles.btnDisabled]} onPress={handleSubmit} disabled={addDisabled}>
+          {submitting ? <ActivityIndicator size="small" color="#fff" /> : <Feather name="user-plus" size={14} color="#fff" />}
+          <Text style={styles.primaryBtnText}>{submitting ? 'Creating...' : mode === 'link' ? 'Add Internet Account' : 'Add Internet Customer'}</Text>
+        </TouchableOpacity>
+      </View>
+    );
+    statusBox = (
+      <>
         {verification ? (
-          <View style={styles.verifiedBox}>
-            <Feather name="check-circle" size={18} color={COLORS.accentEmerald} />
-            <Text style={styles.verifiedTitle}>Aadhaar verified{masked ? ` — ${masked}` : ''}</Text>
-          </View>
+          <>
+            <View style={styles.verifiedBox}>
+              <Feather name="check-circle" size={18} color={COLORS.accentEmerald} />
+              <Text style={styles.verifiedTitle}>Aadhaar verified{masked ? ` — ${masked}` : ''}</Text>
+            </View>
+            <View style={styles.notAddedBox}>
+              <Feather name="alert-triangle" size={16} color="#b45309" />
+              <Text style={styles.notAddedText}>
+                The customer is NOT added yet. The details from Aadhaar are filled in below — check them, change the installation address if needed, then click "{mode === 'link' ? 'Add Internet Account' : 'Add Internet Customer'}" at the bottom.
+              </Text>
+            </View>
+          </>
         ) : (
           <View style={styles.manualBox}>
             <Feather name="edit-3" size={16} color={COLORS.accentAmber} />
@@ -1843,6 +1901,11 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
           </View>
         )}
 
+      </>
+    );
+    step2Details = (
+      <>
+        <View style={styles.divider} />
         <Text style={styles.sectionTitleHeader}>CUSTOMER DETAILS</Text>
         <View style={styles.formGrid}>
           {field(<><Label>FIRST NAME<Text style={{ color: COLORS.accentRose }}> *</Text></Label><Input value={firstName} onChangeText={setFirstName} placeholder="First Name" autoCapitalize="words" /></>)}
@@ -1868,7 +1931,7 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
             ? field(
                 <>
                   <Label>AADHAAR NUMBER (OPTIONAL)</Label>
-                  <Input value={aadhaarManual} onChangeText={(v) => setAadhaarManual(onlyDigits(v).slice(0, 12))} placeholder="12 digits — stored masked, not verified" keyboardType="number-pad" maxLength={12} />
+                  <Input value={fmtAadhaar(aadhaarManual)} onChangeText={(v) => setAadhaarManual(onlyDigits(v).slice(0, 12))} placeholder="1234 5678 9012 — stored masked, not verified" keyboardType="number-pad" maxLength={14} />
                 </>
               )
             : null}
@@ -1893,8 +1956,6 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
             true
           )}
           {manualMode ? field(<><Label>PINCODE</Label><Input value={pincode} onChangeText={(v) => setPincode(onlyDigits(v).slice(0, 6))} placeholder="6-digit pincode" keyboardType="number-pad" maxLength={6} /></>) : null}
-          {field(<><Label>MOBILE NUMBER</Label><Input value={mobile} readOnly /></>)}
-          {field(<><Label>EMAIL ID</Label><Input value={email} onChangeText={setEmail} placeholder="Email" keyboardType="email-address" /></>)}
         </View>
 
         {manualMode ? (
@@ -1908,28 +1969,7 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
           </>
         ) : null}
 
-        <Text style={styles.sectionTitleHeader}>INTERNET ACCOUNT</Text>
-        <View style={styles.formGrid}>
-          {renderPlanPickers(false)}
-          {renderAccountFields(false)}
-        </View>
-
-        <View style={[styles.actionsRow, { justifyContent: 'flex-end' }]}>
-          {onCancel ? (
-            <TouchableOpacity style={styles.cancelBtn} onPress={onCancel}>
-              <Text style={styles.cancelBtnText}>Cancel</Text>
-            </TouchableOpacity>
-          ) : null}
-          <TouchableOpacity
-            style={[styles.primaryBtn, (submitting || !selectedPackage || !selectedSubPlanId || usernameBlocked) && styles.btnDisabled]}
-            onPress={handleSubmit}
-            disabled={submitting || !selectedPackage || !selectedSubPlanId || usernameBlocked}
-          >
-            {submitting ? <ActivityIndicator size="small" color="#fff" /> : <Feather name="user-plus" size={14} color="#fff" />}
-            <Text style={styles.primaryBtnText}>{submitting ? 'Creating...' : 'Add Internet Customer'}</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
+      </>
     );
   }
 
@@ -1954,7 +1994,7 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
               placeholder="Mobile Number"
               keyboardType="phone-pad"
               maxLength={10}
-              readOnly={mode === 'link' || locked}
+              readOnly={mode === 'link' || locked || inStep2}
             />
             {renderMobileStatus()}
           </>
@@ -1966,6 +2006,8 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
       <View style={styles.divider} />
       <Text style={styles.sectionTitleHeader}>CUSTOMER VERIFICATION</Text>
 
+      {inStep2 ? statusBox : (
+      <>
       {/* Picker: only when more than one method is assigned */}
       {showPicker ? (
         <>
@@ -2030,11 +2072,11 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
             <>
               <Label>AADHAAR NUMBER</Label>
               <Input
-                value={aadhaarNumber}
+                value={fmtAadhaar(aadhaarNumber)}
                 onChangeText={(v) => setAadhaarNumber(onlyDigits(v).slice(0, 12))}
-                placeholder="12-digit Aadhaar number"
+                placeholder="1234 5678 9012"
                 keyboardType="number-pad"
-                maxLength={12}
+                maxLength={14}
                 disabled={otpSent || verifyingOtp}
               />
             </>
@@ -2094,14 +2136,50 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
         </TouchableOpacity>
       ) : null}
 
-      {onCancel && !polling ? (
-        <View style={[styles.actionsRow, { justifyContent: 'flex-end', marginTop: 16 }]}>
-          <TouchableOpacity style={styles.cancelBtn} onPress={onCancel}>
+      </>
+      )}
+
+      {inStep2 ? step2Details : (
+      <>
+      {/* the rest of the form, locked until the customer is verified: it fills in from Aadhaar */}
+      <View style={styles.divider} />
+      <Text style={styles.sectionTitleHeader}>CUSTOMER DETAILS</Text>
+      <Text style={[styles.hint, { marginBottom: 8 }]}>
+        {availableProviders.some((p) => p !== 'manual') ? 'Filled in from Aadhaar after the verification above. You can then check them and change the installation address.' : 'Entered after you continue above.'}
+      </Text>
+      <View style={[styles.formGrid, { opacity: 0.55 }]} pointerEvents="none">
+        {field(<><Label>FIRST NAME</Label><Input value="" placeholder={availableProviders.some((p) => p !== 'manual') ? 'From Aadhaar' : '—'} readOnly /></>)}
+        {field(<><Label>LAST NAME</Label><Input value="" placeholder={availableProviders.some((p) => p !== 'manual') ? 'From Aadhaar' : '—'} readOnly /></>)}
+        {field(<><Label>GENDER</Label><Input value="" placeholder={availableProviders.some((p) => p !== 'manual') ? 'From Aadhaar' : '—'} readOnly /></>)}
+        {field(<><Label>DATE OF BIRTH</Label><Input value="" placeholder={availableProviders.some((p) => p !== 'manual') ? 'From Aadhaar' : '—'} readOnly /></>)}
+        {field(<><Label>BILLING ADDRESS</Label><Input value="" placeholder={availableProviders.some((p) => p !== 'manual') ? 'From Aadhaar' : '—'} readOnly multiline /></>, true)}
+        {field(<><Label>INSTALLATION ADDRESS</Label><Input value="" placeholder="Same as billing, or changed after the verification" readOnly multiline /></>, true)}
+      </View>
+
+      </>
+      )}
+
+      <View style={[styles.actionsRow, { justifyContent: 'flex-end', marginTop: 16 }]}>
+        {onCancel && !polling ? (
+          <TouchableOpacity style={styles.cancelBtn} onPress={inStep2 ? leave : onCancel}>
             <Text style={styles.cancelBtnText}>Cancel</Text>
           </TouchableOpacity>
-        </View>
-      ) : null}
-    </View>
+        ) : null}
+        {inStep2 ? (
+          <TouchableOpacity style={[styles.primaryBtn, addDisabled && styles.btnDisabled]} onPress={handleSubmit} disabled={addDisabled}>
+            {submitting ? <ActivityIndicator size="small" color="#fff" /> : <Feather name="user-plus" size={14} color="#fff" />}
+            <Text style={styles.primaryBtnText}>{submitting ? 'Creating...' : mode === 'link' ? 'Add Internet Account' : 'Add Internet Customer'}</Text>
+          </TouchableOpacity>
+        ) : (
+          <View style={[styles.primaryBtn, styles.btnDisabled]}>
+            <Feather name="user-plus" size={14} color="#fff" />
+            <Text style={styles.primaryBtnText}>{mode === 'link' ? 'Add Internet Account' : 'Add Internet Customer'}</Text>
+          </View>
+        )}
+      </View>
+      {inStep2 ? null : <Text style={[styles.hint, { textAlign: 'right', marginTop: 6 }]}>Verify the customer first.</Text>}
+    </View>,
+    null // no bar at the bottom: leaving asks first (Back / Cancel)
   );
 };
 
@@ -2118,6 +2196,13 @@ export default AddCustomerScreen;
 // ---------------------------------------------------------------------------
 
 const styles = StyleSheet.create({
+  stickyBar: { borderTopWidth: 1, borderTopColor: '#e2e8f0', backgroundColor: '#ffffff', paddingHorizontal: 16, paddingVertical: 10,
+    ...(Platform.OS === 'web' ? { boxShadow: '0 -4px 12px rgba(15,23,42,0.06)' } : {}) },
+  stickyInner: { flexDirection: 'row', alignItems: 'center', gap: 12, maxWidth: 1100, width: '100%', alignSelf: 'center' },
+  stickyTitle: { fontSize: 13, fontWeight: '800', color: '#b45309' },
+  stickyText: { fontSize: 12, color: '#475569', marginTop: 1 },
+  notAddedBox: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, padding: 12, borderRadius: 10, backgroundColor: '#fffbeb', borderWidth: 1, borderColor: '#fde68a', marginTop: 10 },
+  notAddedText: { flex: 1, fontSize: 13, fontWeight: '600', color: '#92400e', lineHeight: 19 },
   modeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   modeBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, height: 38, borderRadius: 9, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#fff' },
   modeBtnOn: { backgroundColor: '#db2777', borderColor: '#db2777' },

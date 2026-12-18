@@ -186,6 +186,34 @@ export const KV = ({ label, value, bold }) => (
   </View>
 );
 
+/**
+ * "New expiry" - the date the account runs till after this recharge, shown the same way in every
+ * recharge window (a green row under the amount). `value`: a Date or an API date string.
+ */
+export const NewExpiryRow = ({ value, note }) => {
+  const d = value instanceof Date ? value : value ? new Date(String(value).replace(' ', 'T')) : null;
+  if (!d || Number.isNaN(d.getTime())) return null;
+  const txt = `${String(d.getDate()).padStart(2, '0')} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()]} ${d.getFullYear()}`;
+  return (
+    <View style={styles.newExp}>
+      <Feather name="calendar" size={15} color="#15803d" />
+      <Text style={styles.newExpLabel}>New expiry</Text>
+      <View style={{ flex: 1, alignItems: 'flex-end' }}>
+        <Text style={styles.newExpValue}>{txt}</Text>
+        {note ? <Text style={styles.newExpNote}>{note}</Text> : null}
+      </View>
+    </View>
+  );
+};
+
+/** `base` (Date / API date, default now) + `days` days. */
+export const addDays = (base, days) => {
+  const d = base instanceof Date ? new Date(base) : base ? new Date(String(base).replace(' ', 'T')) : new Date();
+  if (Number.isNaN(d.getTime())) return null;
+  d.setDate(d.getDate() + Number(days || 0));
+  return d;
+};
+
 export const Note = ({ text, tone = 'warn' }) => {
   const t = tone === 'error' ? { bg: '#fef2f2', bd: '#fecaca', fg: '#991b1b', icon: 'alert-circle' } : tone === 'info' ? { bg: '#eff6ff', bd: '#bfdbfe', fg: '#1e40af', icon: 'info' } : tone === 'success' ? { bg: '#f0fdf4', bd: '#bbf7d0', fg: '#166534', icon: 'check-circle' } : { bg: '#fffbeb', bd: '#fde68a', fg: '#92400e', icon: 'info' };
   return (
@@ -489,6 +517,10 @@ export const sharedStyles = StyleSheet.create({
 });
 
 const styles = StyleSheet.create({
+  newExp: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, backgroundColor: '#f0fdf4', borderWidth: 1, borderColor: '#bbf7d0', marginTop: 8 },
+  newExpLabel: { fontSize: 13, fontWeight: '700', color: '#166534' },
+  newExpValue: { fontSize: 15, fontWeight: '800', color: '#15803d' },
+  newExpNote: { fontSize: 11, color: '#166534', marginTop: 1 },
   inlineCard: { backgroundColor: '#ffffff', borderRadius: 14, borderWidth: 1, borderColor: 'rgba(0,0,0,0.08)', overflow: 'hidden', width: '100%' },
   overlay: { flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'center', alignItems: 'center', padding: 20 },
   card: { width: '100%', backgroundColor: '#ffffff', borderRadius: 14, overflow: 'hidden', boxShadow: '0 10px 30px rgba(0,0,0,0.2)', elevation: 8 },

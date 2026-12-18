@@ -58,7 +58,7 @@ const call = async (endpoint, { method = 'GET', body, auth = true } = {}) => {
     try {
       data = JSON.parse(await res.text());
     } catch (e) {
-      data = { success: false, message: `Unexpected response from server (HTTP ${res.status}).` };
+      data = { success: false, message: res.status >= 500 ? `The server had an error (HTTP ${res.status}). Please try again in a minute.` : `Unexpected response from server (HTTP ${res.status}).` };
     }
     if (!data || typeof data !== 'object') data = { success: false, message: 'Empty response from server.' };
     if (res.status === 401 && auth && data.session_expired) saveCustomerSession(null);
@@ -66,7 +66,17 @@ const call = async (endpoint, { method = 'GET', body, auth = true } = {}) => {
     if (!ok && !data.message) data.message = `Request failed (HTTP ${res.status}).`;
     return { ok, status: res.status, data };
   } catch (e) {
-    return { ok: false, status: 0, data: { success: false, message: 'Could not reach the server. Check your internet connection.' } };
+    // a server error without CORS headers looks like "no internet" to the browser: tell them apart
+    let message = 'Could not reach the server. It may be down, or check your internet connection.';
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      message = 'You are offline. Check your internet connection and try again.';
+    } else {
+      try {
+        await fetch(url, { method: 'GET', mode: 'no-cors', cache: 'no-store' });
+        message = 'The server had an error and did not send a proper answer. Please try again in a minute.';
+      } catch (e2) { /* not reachable */ }
+    }
+    return { ok: false, status: 0, data: { success: false, message } };
   }
 };
 

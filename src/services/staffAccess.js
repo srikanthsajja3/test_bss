@@ -48,6 +48,7 @@ export const isLimitedStaff = (user) => staffCustomerScope(user) !== 'all';
 // sidebar pages -> what a staff member needs to open them
 const TAB_NEEDS = {
   dashboard: [['dashboard.view', 'allow']],
+  customer_wallet: [['customer_wallet.view', 'view']],
   customers: [['internet.customers', 'view']],
   subscribers: [['internet.customers', 'view'], ['iptv.customers', 'view'], ['ott.customers', 'view']], // the sidebar group
   iptv_customers: [['iptv.customers', 'view']],
@@ -87,7 +88,7 @@ const TAB_NEEDS = {
 
 const isSuperRole = (user) => String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') === 'superadmin';
 // pages only the super admin (and its staff) may open
-const SUPER_ONLY_TABS = ['login_domains', 'auth_logs', 'updates'];
+const SUPER_ONLY_TABS = ['login_domains', 'auth_logs', 'updates', 'customer_wallet'];
 
 export const tabAllowed = (user, tab) => {
   if (SUPER_ONLY_TABS.includes(tab) && !isSuperRole(user)) return false;

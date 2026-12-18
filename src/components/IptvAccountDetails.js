@@ -10,6 +10,7 @@ import { fixDocUrl, iptvLabel } from './internet/shared';
 import { OneBssApi } from '../services/oneBssApi';
 import { formatApiDate } from './CustomerAccountsOverview';
 import { UnbindLine } from './UnbindLine';
+import { IptvHoldCard } from './iptv/IptvHoldCard';
 
 const IPTV = '#8b5cf6';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -115,6 +116,7 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
   const [savingName, setSavingName] = useState(false);
   const [savedName, setSavedName] = useState(undefined); // shown at once; the reload confirms
 
+  const [held, setHeld] = useState(false); // paid with no STB: the hold card says it instead
   if (!customer || !account) return null;
 
   const normalised = normaliseIptvAccount(account, accountIndex);
@@ -126,7 +128,9 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
   const words = (n) => String(n || '').toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter((w) => w.length > 1);
   const samePerson = !pioneerName || !custName || words(pioneerName).some((w) => words(custName).includes(w));
   const name = pioneerName || custName || '—';
-  const mobile = clean(account?.iptv_mobile) || clean(customer.mobile); // the number Pioneer knows this STB by
+  // the number IPTV has for this STB (iptv_mobile, kept by the IPTV sync) - shown everywhere on
+  // this page; the customer's own number only when IPTV's is not known
+  const mobile = clean(account?.iptv_mobile) || clean(customer.mobile);
   const sts = pick(account.sts, account.status) || 'Unknown';
   const stsStyle = statusStyle(sts);
   // paid-till date (expected expiry) is what the operator / customer sees; Pioneer's real expiry below it
@@ -188,7 +192,7 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
   const comboNote = !readOnly && !account?.removed && account?.combo_lock && !account?.open_recharge;
   const viaInternetNote = !showRecharge && !(readOnly || account?.removed || account?.open_recharge || account?.combo_lock || (account?.solo_recharge && !account?.internet_id));
   const offNet = offCombo ? (customer?.internet_accounts || []).find((a) => String(a.internet_id) === String(account?.internet_id || account?.combo_lock?.internet_id)) : null;
-  const paidNote = account?.paid_till && !account?.removed && !(parseApiDate(expiryValue) && parseApiDate(expiryValue) >= parseApiDate(account.paid_till));
+  const paidNote = !held && account?.paid_till && !account?.removed && !(parseApiDate(expiryValue) && parseApiDate(expiryValue) >= parseApiDate(account.paid_till));
 
   // waiting at IPTV: check IPTV again every 2 minutes (quietly) until it shows on the STB
   useEffect(() => {
@@ -217,7 +221,7 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
   ];
   const custRows = [
     { label: 'A/C No', value: pick(account.acc_no, account.account_no, customer.cust_bss_id, customer.cust_id) },
-    { label: 'Username', value: pick(account.username, customer.mobile) },
+    { label: 'Username', value: pick(account.iptv_mobile, account.username, customer.mobile) }, // IPTV's number
     { label: 'User Type', node: userType ? <Badge text={userType.charAt(0).toUpperCase() + userType.slice(1)} bg="#eff6ff" fg="#1d4ed8" /> : null },
     { label: 'Email', value: clean(customer.email) },
     { label: 'CAF No', value: pick(account.caf_no, account.caf_number) },
@@ -398,6 +402,8 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
               </View>
             </View>
           ) : null}
+          {/* paid while the STB was not added: kept in the customer wallet, sent with Refresh / Retrack */}
+          {!account?.removed ? <IptvHoldCard iptvId={account?.id} readOnly={readOnly} onState={setHeld} onDone={() => { if (onRefresh) onRefresh(); else if (onSync) onSync(); }} /> : null}
           {paidNote ? (
             <View style={[styles.comboNote, { backgroundColor: '#fffbeb', borderColor: '#fde68a' }]}>
               <Feather name="clock" size={13} color="#b45309" />

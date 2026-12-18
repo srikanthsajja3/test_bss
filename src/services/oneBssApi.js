@@ -15,12 +15,12 @@
 const getDefaultBaseUrl = () => {
   if (typeof window !== 'undefined' && window.location?.origin) {
     if (window.location.origin.includes('localhost') || window.location.origin.includes('127.0.0.1')) {
-      return 'https://crm.polfibernet.in/api';
+      return 'https://demo.onebss.in/b_bss'; // 'https://crm.polfibernet.in/api';
     }
     return `${window.location.origin}/api`;
   }
 
-  return 'https://crm.polfibernet.in/api';
+  return 'https://demo.onebss.in/b_bss'; // 'https://crm.polfibernet.in/api';
 };
 
 const DEFAULT_BASE_URL = getDefaultBaseUrl();
@@ -424,7 +424,14 @@ const request = async (endpoint, options = {}) => {
     try {
       data = JSON.parse(text);
     } catch (e) {
-      data = { success: false, message: `Unexpected response from server (HTTP ${res.status}).`, raw: text };
+      data = {
+        success: false,
+        server_error: res.status >= 500,
+        message: res.status >= 500
+          ? `The OneBSS server had an error (HTTP ${res.status}). Please try again; if it keeps happening, contact support.`
+          : `Unexpected response from server (HTTP ${res.status}).`,
+        raw: text,
+      };
     }
     if (data === null || typeof data !== 'object') {
       data = { success: false, message: 'Empty response from server.' };
@@ -455,13 +462,30 @@ const request = async (endpoint, options = {}) => {
     }
     return { ok, status: res.status, duration, url, data };
   } catch (err) {
+    // fetch() failing doesn't always mean "no internet": a server crash / gateway error without
+    // CORS headers looks the same to the browser. Tell them apart before blaming the connection.
+    const message = await networkFailureText(url);
     return {
       ok: false,
       status: 0,
       duration: Date.now() - startTime,
       url,
-      data: { success: false, message: 'Could not reach the OneBSS server. Check your internet connection.' },
+      data: { success: false, network_error: true, message },
     };
+  }
+};
+
+/** Why a request got no readable answer: offline, server not reachable, or a server error. */
+const networkFailureText = async (url) => {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'You are offline. Check your internet connection and try again.';
+  }
+  try {
+    // an opaque (no-cors) request still succeeds when the server answers at all
+    await fetch(url, { method: 'GET', mode: 'no-cors', cache: 'no-store' });
+    return 'The OneBSS server had an error and did not send a proper answer. Please try again in a minute; if it keeps happening, contact support.';
+  } catch (e) {
+    return 'Could not reach the OneBSS server. It may be down, or check your internet connection.';
   }
 };
 
@@ -1092,18 +1116,42 @@ export const OneBssApi = {
       sub_plan_id: toNum(subPlanId),
       ...(clientRef ? { client_ref: clientRef } : {}),
       ...(opts.bulk ? { bulk: true } : {}),
+      // Bulk Renew: an active account on another package moves to it now (no refund)
+      ...(opts.bulk && opts.upgradeNow ? { upgrade_now: true } : {}),
     }),
 
   // subPlanIds: exactly one DPO + any Broadcaster / A-la-carte sub_plan_ids.
   // internetId: the customer's internet account the IPTV dates follow (when it has several)
   // months: 1 / 3 / 6 / 12 -> a fixed 30 / 90 / 180 / 360 days instead of the internet expiry
-  rechargeIptvAccount: async (iptvId, subPlanIds, clientRef, internetId = null, months = null) =>
+  rechargeIptvAccount: async (iptvId, subPlanIds, clientRef, internetId = null, months = null, opts = {}) =>
     post('/iptv_recharge.php', {
       iptv_id: toNum(iptvId),
       sub_plan_ids: (subPlanIds || []).map(toNum),
       ...(clientRef ? { client_ref: clientRef } : {}),
       ...(months ? { months: toNum(months) } : internetId ? { internet_id: toNum(internetId) } : {}),
+      ...(opts.bulk ? { bulk: true } : {}),
     }),
+  // Bulk IPTV Recharge step 1: one STB's current packs, the operator's DPO packs, durations (nothing charged)
+  /** Bulk IPTV Recharge with a combo pack: only the IPTV, till the internet's expiry, bound as the combo. */
+  rechargeIptvCombo: async (iptvId, comboId, clientRef, internetId = null) =>
+    post('/iptv_combo_recharge.php', { iptv_id: toNum(iptvId), combo_id: toNum(comboId), client_ref: clientRef, ...(internetId ? { internet_id: toNum(internetId) } : {}) }),
+  /** IPTV paid with no STB (customer wallet hold): what Refresh / Retrack would send. */
+  getIptvRetrack: async (iptvId) => get(`/iptv_retrack.php?iptv_id=${toNum(iptvId)}`),
+  /** Refresh / Retrack: reads the STB from IPTV again and sends the days left of the paid period. */
+  iptvRetrack: async (iptvId, clientRef) => post('/iptv_retrack.php', { iptv_id: toNum(iptvId), client_ref: clientRef }),
+  /** Customer Wallet (super admin only): totals + customers, or one customer (custId). */
+  getCustomerWallet: async ({ custId = null, search = '', page = 1 } = {}) => get(custId
+    ? `/customer_wallet.php?cust_id=${toNum(custId)}`
+    : `/customer_wallet.php?page=${toNum(page) || 1}${search ? `&search=${encodeURIComponent(search)}` : ''}`),
+  adjustCustomerWallet: async ({ custId, bucket, amount, reason }) =>
+    post('/customer_wallet.php', { action: 'adjust', cust_id: toNum(custId), bucket, amount: Number(amount), reason }),
+  /** IPTV grace days of a super distributor (default 5, at least 3). */
+  getIptvGraceDays: async (partnerId = null) => get(`/iptv_grace_setting.php${partnerId ? `?partner_id=${toNum(partnerId)}` : ''}`),
+  saveIptvGraceDays: async (graceDays, partnerId = null) =>
+    post('/iptv_grace_setting.php', { grace_days: toNum(graceDays), ...(partnerId ? { partner_id: toNum(partnerId) } : {}) }),
+  /** Bulk IPTV Recharge, step 1: every ticked STB in one call (no per-STB checks). */
+  getBulkIptvOptions: async (iptvIds) => post('/iptv_bulk_options.php', { iptv_ids: (iptvIds || []).map(toNum) }),
+  previewBulkIptvRecharge: async (iptvId) => post('/iptv_bulk_recharge_preview.php', { iptv_id: toNum(iptvId) }),
 
   // Combo: one internet account + one STB of the same customer, renewed with a combo plan
   // plus optional Broadcaster / A-la-carte add-ons.
@@ -1262,8 +1310,12 @@ export const OneBssApi = {
   getMigrationTargets: async (sourceIds = []) =>
     get(`/customer_migrate.php?sources=${q(sourceIds.join(','))}`),
   // Bulk Internet Recharge step 1: current plan + price of each account, nothing charged
-  previewBulkInternetRecharge: async (internetIds = []) =>
-    post('/internet_bulk_recharge_preview.php', { internet_ids: internetIds.map(toNum) }),
+  // mode 'renew' (Bulk Renew) | 'change' (Bulk Change Package); also returns each operator's packages
+  previewBulkInternetRecharge: async (internetIds = [], mode = 'renew') =>
+    post('/internet_bulk_recharge_preview.php', { internet_ids: internetIds.map(toNum), mode }),
+  // Bulk Change Package (super admin): package + sub plan only, the expiry stays, nothing charged
+  bulkChangeInternetPackage: async (internetId, packageId, subPlanId) =>
+    post('/internet_bulk_change_package.php', { internet_id: toNum(internetId), package_id: toNum(packageId), sub_plan_id: toNum(subPlanId) }),
   migrateCustomers: async (fromId, toId, internetIds, toBranchId = '') =>
     post('/customer_migrate.php', { from: Number(fromId), to: Number(toId), internet_ids: internetIds, ...(toBranchId ? { to_branch_id: String(toBranchId) } : {}) }),
 

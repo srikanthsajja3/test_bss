@@ -4,7 +4,8 @@ import { Animated, Easing, Modal, Platform, Pressable, StyleSheet, Text, View, u
 // "Are you sure?" before a step that spends money (recharge, change plan).
 //   const ok = await confirmDialog({ title, description, confirmLabel });
 //   Optional: notes: [{ title, text }] (highlighted boxes, e.g. the same warning in English and
-//   Telugu); altLabel: a third button - the promise then resolves 'alt' for it.
+//   Telugu); altLabel: a third button - the promise then resolves 'alt' for it;
+//   primary: 'cancel' - the Cancel button is the highlighted (dark) one and Enter picks it.
 // One <ConfirmHost /> is mounted in App.js. Looks like the shadcn AlertDialog: dimmed page,
 // centred card, title + description, Cancel (outline) and Continue (dark) bottom-right
 // (stacked full width on phones). Esc = Cancel, Enter = Continue.
@@ -41,7 +42,7 @@ export const ConfirmHost = () => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return undefined;
     const onKey = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); close(false); }
-      if (e.key === 'Enter') { e.preventDefault(); close(true); }
+      if (e.key === 'Enter') { e.preventDefault(); close(req.primary !== 'cancel'); }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -57,6 +58,7 @@ export const ConfirmHost = () => {
   if (!req) return null;
   const scale = anim.interpolate({ inputRange: [0, 1], outputRange: [0.95, 1] });
   const danger = req.tone === 'danger';
+  const stayFirst = req.primary === 'cancel'; // the safe choice is the highlighted one
 
   return (
     <Modal transparent visible animationType="none" onRequestClose={() => close(false)}>
@@ -86,16 +88,20 @@ export const ConfirmHost = () => {
             </View>
           ) : null}
           <View style={[st.footer, phone && st.footerPhone]}>
-            <Pressable onPress={() => close(false)} style={({ hovered, pressed }) => [st.btn, st.cancel, phone && st.btnPhone, (hovered || pressed) && st.cancelHover]}>
-              <Text style={st.cancelText}>{req.cancelLabel || 'Cancel'}</Text>
+            <Pressable autoFocus={stayFirst} onPress={() => close(false)} style={({ hovered, pressed }) => (stayFirst
+              ? [st.btn, st.action, phone && st.btnPhone, (hovered || pressed) && { opacity: 0.9 }]
+              : [st.btn, st.cancel, phone && st.btnPhone, (hovered || pressed) && st.cancelHover])}>
+              <Text style={stayFirst ? st.actionText : st.cancelText}>{req.cancelLabel || 'Cancel'}</Text>
             </Pressable>
             {req.altLabel ? (
               <Pressable onPress={() => close('alt')} style={({ hovered, pressed }) => [st.btn, st.cancel, phone && st.btnPhone, (hovered || pressed) && st.cancelHover]}>
                 <Text style={st.cancelText}>{req.altLabel}</Text>
               </Pressable>
             ) : null}
-            <Pressable autoFocus onPress={() => close(true)} style={({ hovered, pressed }) => [st.btn, danger ? st.danger : st.action, phone && st.btnPhone, (hovered || pressed) && { opacity: 0.9 }]}>
-              <Text style={st.actionText}>{req.confirmLabel || 'Continue'}</Text>
+            <Pressable autoFocus={!stayFirst} onPress={() => close(true)} style={({ hovered, pressed }) => (stayFirst
+              ? [st.btn, st.cancel, phone && st.btnPhone, (hovered || pressed) && st.cancelHover]
+              : [st.btn, danger ? st.danger : st.action, phone && st.btnPhone, (hovered || pressed) && { opacity: 0.9 }])}>
+              <Text style={stayFirst ? st.cancelText : st.actionText}>{req.confirmLabel || 'Continue'}</Text>
             </Pressable>
           </View>
         </Animated.View>

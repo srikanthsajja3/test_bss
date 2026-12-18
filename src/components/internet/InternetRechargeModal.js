@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
 import { COLORS } from '../../constants/theme';
 import { OneBssApi } from '../../services/oneBssApi';
-import { ModalShell, Btn, KV, Note, SearchSelect } from './shared';
+import { ModalShell, Btn, KV, Note, SearchSelect, NewExpiryRow } from './shared';
 import { NoCancelNote } from '../BilingualNote';
 import { formatApiDate } from '../CustomerAccountsOverview';
 import { confirmDialog } from '../confirm/confirmDialog';
@@ -251,8 +251,8 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
               <KV label={advance && !isChange ? 'Renewing' : 'New plan'} value={`${selectedPlan.plan_name} · ${selectedSub.sub_plan_name}`} bold />
               {booking ? <KV label="Starts" value={formatApiDate(account.expiration)} /> : null}
               <KV label="Validity" value={`${selectedSub.plan_validity} days`} />
-              <KV label="Expected expiry" value={formatApiDate(expectedExpiry(advance ? account.expiration : null, selectedSub.plan_validity))} bold />
               <KV label="Price" value={money(selectedSub.mapped_price ?? selectedSub.base_price)} bold />
+              <NewExpiryRow value={expectedExpiry(advance ? account.expiration : null, selectedSub.plan_validity)} note={advance ? `After ${formatApiDate(account.expiration)}` : 'Starts today'} />
 
             </View>
           ) : null}
