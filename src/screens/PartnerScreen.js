@@ -440,6 +440,27 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   }, [initialRoleFilter]); // eslint-disable-line react-hooks/exhaustive-deps
   React.useEffect(() => { setParentFilter(''); }, [selectedRole]);
   const [selectedPartner, setSelectedPartner] = useState(null);
+  const [partnerBoxStats, setPartnerBoxStats] = useState(null);
+  const [partnerBoxOnus, setPartnerBoxOnus] = useState([]);
+  const [partnerBoxCustMap, setPartnerBoxCustMap] = useState({});
+  const [partnerBoxFilter, setPartnerBoxFilter] = useState(null);
+  const [showAllocateBoxModal, setShowAllocateBoxModal] = useState(false);
+  const [allocUnassignedOnus, setAllocUnassignedOnus] = useState([]);
+  const [allocSelectedIds, setAllocSelectedIds] = useState([]);
+  const [allocLoading, setAllocLoading] = useState(false);
+  const [allocPlanType, setAllocPlanType] = useState('combo');
+  const [allocPlanId, setAllocPlanId] = useState('');
+  const [allocPlans, setAllocPlans] = useState({ combo: [], internet: [], iptv: [] });
+  const [allocPartnerWarranty, setAllocPartnerWarranty] = useState('12');
+  const [allocCustWarranty, setAllocCustWarranty] = useState('12');
+  const [allocCount, setAllocCount] = useState('1');
+  const [allocPlanSearch, setAllocPlanSearch] = useState('');
+  const [allocNotes, setAllocNotes] = useState('');
+  const [allocSubmitting, setAllocSubmitting] = useState(false);
+  const [showRetrieveBoxModal, setShowRetrieveBoxModal] = useState(false);
+  const [retrieveSelectedIds, setRetrieveSelectedIds] = useState([]);
+  const [retrieveNotes, setRetrieveNotes] = useState('');
+  const [retrieveSubmitting, setRetrieveSubmitting] = useState(false);
   const [comboChannels, setComboChannels] = useState(null); // a combo's DPO whose channels (+ FTA) are shown
   const [plansPanel, setPlansPanel] = useState(null); // admins: the Plans & Setup tile opened below
   useEffect(() => { setPlansPanel(null); }, [selectedPartner?.partner_id]);
@@ -575,8 +596,186 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
       .finally(() => setLoadingAdminChildren(false));
   }, [selectedPartner?.partner_id, selectedPartner?.account_role, detailReloadKey]);
 
+  const refreshPartnerBoxes = (pid) => {
+    if (!pid) return;
+    OneBssApi.getInventoryStats(pid)
+      .then((sRes) => {
+        if (sRes.ok && sRes.data?.stats) setPartnerBoxStats(sRes.data.stats);
+      })
+      .catch(() => {});
+    OneBssApi.getInventoryOnus({ partner_id: pid, limit: 500 })
+      .then((oRes) => {
+        if (oRes.ok && oRes.data) {
+          const list = Array.isArray(oRes.data.onus) ? oRes.data.onus : Array.isArray(oRes.data.data) ? oRes.data.data : [];
+          setPartnerBoxOnus(list);
+        }
+      })
+      .catch(() => {});
+  };
+
+  const openAllocateBoxModal = () => {
+    setShowAllocateBoxModal(true);
+    setAllocCount('1');
+    setAllocPlanSearch('');
+    setAllocNotes('');
+    setAllocPlanId('');
+    setAllocPartnerWarranty('12');
+    setAllocCustWarranty('12');
+    setAllocLoading(true);
+    const holderPid = isSuperAdminUser ? 0 : user?.partner_id || 0;
+    const planPid = selectedPartner?.partner_id || user?.partner_id || 1111;
+    Promise.all([
+      OneBssApi.getInventoryOnus({ partner_id: holderPid, status: 'configured', limit: 500 }).catch(() => ({ ok: false })),
+      OneBssApi.getComboPlans(planPid).catch(() => ({ ok: false })),
+      OneBssApi.getInternetPlans(planPid).catch(() => ({ ok: false })),
+      OneBssApi.getIptvPlans(planPid).catch(() => ({ ok: false })),
+    ])
+      .then(([oRes, cRes, iRes, tvRes]) => {
+        const list = oRes?.ok && oRes.data ? (Array.isArray(oRes.data.onus) ? oRes.data.onus : oRes.data.data || []) : [];
+        setAllocUnassignedOnus(list.filter((o) => o.status === 'configured'));
+        const toArr = (r) => {
+          if (!r?.ok || !r.data) return [];
+          if (Array.isArray(r.data)) return r.data;
+          if (Array.isArray(r.data.data) && r.data.data.length > 0) return r.data.data;
+          if (Array.isArray(r.data.plans) && r.data.plans.length > 0) return r.data.plans;
+          if (Array.isArray(r.data.combos) && r.data.combos.length > 0) return r.data.combos;
+          return [];
+        };
+        setAllocPlans({ combo: toArr(cRes), internet: toArr(iRes), iptv: toArr(tvRes) });
+      })
+      .finally(() => setAllocLoading(false));
+  };
+
+  const submitAllocateBoxes = async () => {
+    const countNum = parseInt(allocCount, 10) || 0;
+    if (!selectedPartner?.partner_id || countNum <= 0) {
+      toast.warn('Please enter a valid number of boxes to transfer.');
+      return;
+    }
+    if (countNum > allocUnassignedOnus.length) {
+      toast.warn(`Only ${allocUnassignedOnus.length} configured box(es) available.`);
+      return;
+    }
+    const idsToTransfer = allocUnassignedOnus.slice(0, countNum).map((b) => b.id);
+    setAllocSubmitting(true);
+    try {
+      let planType = null;
+      let planIdNum = null;
+      let planName = null;
+      if (allocPlanId && allocPlanId.includes(':')) {
+        const [pType, pId] = allocPlanId.split(':');
+        const list = allocPlans[pType] || [];
+        const matched = list.find(
+          (pl) => String(pl.combo_id || pl.sub_plan_id || pl.plan_id || pl.pack_id || pl.id || '') === String(pId)
+        );
+        planType = pType;
+        planIdNum = Number(pId) || null;
+        planName = matched
+          ? matched.combo_name || matched.group_name || matched.sub_plan_name || matched.plan_name || matched.pack_name || matched.name || matched.title || ''
+          : '';
+      }
+      const res = await OneBssApi.assignInventoryOnu(
+        idsToTransfer,
+        selectedPartner.partner_id,
+        allocNotes.trim(),
+        {
+          plan_type: planType,
+          plan_id: planIdNum,
+          plan_name: planName || null,
+          partner_warranty_months: allocPartnerWarranty !== '' ? Number(allocPartnerWarranty) : null,
+          customer_warranty_months: allocCustWarranty !== '' ? Number(allocCustWarranty) : null,
+        }
+      );
+      if (res.ok) {
+        toast.success(res.data?.message || `${countNum} box(es) allocated to partner.`);
+        setShowAllocateBoxModal(false);
+        refreshPartnerBoxes(selectedPartner.partner_id);
+      } else {
+        toast.error(res.data?.message || 'Failed to allocate boxes');
+      }
+    } catch (_) {
+      toast.error('Network error allocating boxes');
+    } finally {
+      setAllocSubmitting(false);
+    }
+  };
+
+  const openRetrieveBoxModal = (inactiveBoxes) => {
+    setRetrieveSelectedIds(inactiveBoxes.map((b) => b.id));
+    setRetrieveNotes('Retrieved inactive / unused boxes');
+    setShowRetrieveBoxModal(true);
+  };
+
+  const submitRetrieveBoxes = async () => {
+    if (!selectedPartner?.partner_id || retrieveSelectedIds.length === 0) {
+      toast.warn('Select at least one box to retrieve.');
+      return;
+    }
+    setRetrieveSubmitting(true);
+    try {
+      const targetReturnPid = isSuperAdminUser ? 0 : user?.partner_id || 0;
+      const assignedSelected = partnerBoxOnus.filter(
+        (b) => retrieveSelectedIds.includes(b.id) && b.status === 'assigned'
+      );
+      for (const b of assignedSelected) {
+        await OneBssApi.updateInventoryOnu(b.id, { status: 'in_stock', user_id: null }).catch(() => {});
+      }
+      const res = await OneBssApi.assignInventoryOnu(
+        retrieveSelectedIds,
+        targetReturnPid,
+        retrieveNotes.trim() || 'Retrieved inactive boxes'
+      );
+      if (res.ok) {
+        toast.success(res.data?.message || 'Boxes retrieved back to stock.');
+        setShowRetrieveBoxModal(false);
+        refreshPartnerBoxes(selectedPartner.partner_id);
+      } else {
+        toast.error(res.data?.message || 'Failed to retrieve boxes');
+      }
+    } catch (_) {
+      toast.error('Network error retrieving boxes');
+    } finally {
+      setRetrieveSubmitting(false);
+    }
+  };
+
   useEffect(() => {
+    setShowAllocateBoxModal(false);
+    setShowRetrieveBoxModal(false);
     if (selectedPartner?.partner_id) {
+      setPartnerBoxStats(null);
+      setPartnerBoxOnus([]);
+      setPartnerBoxCustMap({});
+      setPartnerBoxFilter(null);
+      OneBssApi.getInventoryStats(selectedPartner.partner_id)
+        .then((sRes) => {
+          if (sRes.ok && sRes.data?.stats) setPartnerBoxStats(sRes.data.stats);
+        })
+        .catch(() => {});
+      OneBssApi.getInventoryOnus({ partner_id: selectedPartner.partner_id, limit: 500 })
+        .then((oRes) => {
+          if (oRes.ok && oRes.data) {
+            const list = Array.isArray(oRes.data.onus) ? oRes.data.onus : Array.isArray(oRes.data.data) ? oRes.data.data : [];
+            setPartnerBoxOnus(list);
+          }
+        })
+        .catch(() => {});
+      OneBssApi.getCustomersList(1, 500, '', '', { partner_id: selectedPartner.partner_id })
+        .then((cRes) => {
+          if (cRes.ok && cRes.data) {
+            const list = Array.isArray(cRes.data.data) ? cRes.data.data : Array.isArray(cRes.data.customers) ? cRes.data.customers : [];
+            const map = {};
+            list.forEach((c) => {
+              const id = c.cust_id || c.id || c.user_id;
+              if (id != null) {
+                map[String(id)] = String(c.status || c.account_status || '').toLowerCase();
+              }
+            });
+            setPartnerBoxCustMap(map);
+          }
+        })
+        .catch(() => {});
+
       OneBssApi.getWallet(selectedPartner.partner_id)
         .then((wRes) => {
           if (wRes.ok && wRes.data && wRes.data.wallet_balance !== undefined) {
@@ -4574,7 +4773,140 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
             ) : null}
           </View>
 
-          {isOperatorPartner ? (
+          {isOperatorPartner ? (() => {
+            const isIptvBox = (b) =>
+              String(b.plan_type || '').toLowerCase() === 'iptv' ||
+              /iptv|stb|pioneer|android|set.?top/i.test(
+                `${b.product_name || ''} ${b.model_name || ''} ${b.vendor_name || ''} ${b.pon_type || ''}`
+              );
+            const isCustomerRechargedActive = (custId) => {
+              if (!custId) return false;
+              const st = partnerBoxCustMap[String(custId)];
+              if (!st) return false;
+              return st === 'active' || st === 'online' || st === 'recharged';
+            };
+            const internetBoxes = partnerBoxOnus.filter((b) => !isIptvBox(b));
+            const iptvBoxes = partnerBoxOnus.filter((b) => isIptvBox(b));
+
+            const renderBoxStrip = (prefix, title, accentColor, list) => {
+              if (!partnerBoxStats) return null;
+              const stockBoxes = list.filter((o) =>
+                ['not_configured', 'in_stock', 'configured', 'reserved'].includes(o.status)
+              );
+              const faultyBoxes = list.filter((o) => o.status === 'faulty' || o.status === 'in_repair');
+              const assignedBoxes = list.filter((o) => o.status === 'assigned');
+              const activeBoxes = assignedBoxes.filter((o) => isCustomerRechargedActive(o.user_id));
+              const inactiveBoxes = assignedBoxes.filter((o) => !isCustomerRechargedActive(o.user_id));
+
+              const cards = [
+                { id: `${prefix}:stock`, label: 'Stock', value: stockBoxes.length, color: '#d97706', rows: stockBoxes },
+                { id: `${prefix}:faulty`, label: 'Faulty', value: faultyBoxes.length, color: '#dc2626', rows: faultyBoxes },
+                { id: `${prefix}:active`, label: 'Active', value: activeBoxes.length, color: '#16a34a', rows: activeBoxes },
+                { id: `${prefix}:inactive`, label: 'Inactive', value: inactiveBoxes.length, color: '#e11d48', rows: inactiveBoxes },
+              ];
+              const activeCard = cards.find((c) => c.id === partnerBoxFilter);
+
+              return (
+                <View style={{ marginTop: 10 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Feather name="box" size={13} color={accentColor} />
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569' }}>{title}</Text>
+                    </View>
+                    {activeCard ? (
+                      <TouchableOpacity onPress={() => setPartnerBoxFilter(null)} style={{ paddingHorizontal: 6, paddingVertical: 2 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: accentColor }}>Clear</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                  <View style={styles.pdStatRow}>
+                    {cards.map((c) => {
+                      const selected = partnerBoxFilter === c.id;
+                      return (
+                        <TouchableOpacity
+                          key={c.id}
+                          onPress={() => setPartnerBoxFilter(selected ? null : c.id)}
+                          style={[
+                            styles.pdStat,
+                            { flexBasis: 90, paddingVertical: 7, paddingHorizontal: 10 },
+                            selected && { borderColor: c.color, backgroundColor: '#ffffff', borderWidth: 1.5 },
+                          ]}
+                        >
+                          <Text style={[styles.pdStatNum, { fontSize: 17, color: c.color }]}>{c.value}</Text>
+                          <Text style={styles.pdStatLbl}>{c.label}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+
+                  {activeCard ? (
+                    <View style={{ marginTop: 8, borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 8, gap: 6 }}>
+                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#334155' }}>
+                        {title} · {activeCard.label} ({activeCard.rows.length})
+                      </Text>
+                      {activeCard.rows.length === 0 ? (
+                        <Text style={{ fontSize: 11.5, color: '#64748b' }}>No boxes in this filter.</Text>
+                      ) : (
+                        activeCard.rows.map((b) => {
+                          const warrantyParts = [];
+                          if (b.partner_warranty_until || b.partner_warranty_months) {
+                            warrantyParts.push(`Partner Warranty: ${b.partner_warranty_until || `${b.partner_warranty_months}m`}`);
+                          }
+                          if (b.customer_warranty_until || b.customer_warranty_months) {
+                            warrantyParts.push(`Customer Warranty: ${b.customer_warranty_until || `${b.customer_warranty_months}m`}`);
+                          }
+                          return (
+                            <View
+                              key={b.id}
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                backgroundColor: '#f8fafc',
+                                borderWidth: 1,
+                                borderColor: '#e2e8f0',
+                                borderRadius: 8,
+                                paddingHorizontal: 10,
+                                paddingVertical: 6,
+                                gap: 8,
+                              }}
+                            >
+                              <View style={{ flex: 1, minWidth: 0 }}>
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f172a' }} numberOfLines={1}>
+                                  {b.serial_no || b.mac_address || `ONU #${b.id}`}
+                                </Text>
+                                <Text style={{ fontSize: 10.5, color: '#64748b' }} numberOfLines={1}>
+                                  {[b.vendor_name, b.model_name, b.mac_address].filter(Boolean).join(' · ')}
+                                </Text>
+                                {(b.plan_name || warrantyParts.length > 0) ? (
+                                  <Text style={{ fontSize: 10.5, color: '#0369a1', marginTop: 1 }} numberOfLines={1}>
+                                    {[b.plan_name ? `Plan: ${b.plan_name}` : null, ...warrantyParts].filter(Boolean).join(' · ')}
+                                  </Text>
+                                ) : null}
+                              </View>
+                              <View style={{ alignItems: 'flex-end' }}>
+                                <Text style={{ fontSize: 10.5, fontWeight: '700', color: activeCard.color }}>
+                                  {b.status === 'assigned'
+                                    ? isCustomerRechargedActive(b.user_id)
+                                      ? 'ACTIVE'
+                                      : 'INACTIVE'
+                                    : String(b.status || '').replace(/_/g, ' ').toUpperCase()}
+                                </Text>
+                                {b.user_id ? (
+                                  <Text style={{ fontSize: 10, color: '#64748b' }}>Cust #{b.user_id}</Text>
+                                ) : null}
+                              </View>
+                            </View>
+                          );
+                        })
+                      )}
+                    </View>
+                  ) : null}
+                </View>
+              );
+            };
+
+            return (
             <>
               {/* SUBSCRIBERS */}
               <View style={styles.pdSection}>
@@ -4585,13 +4917,15 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                   {loadingPartner ? <ActivityIndicator size="small" color={COLORS.primary} /> : null}
                 </View>
                 {pCounts ? <StatStrip cards={inetCards} /> : null}
-                <View style={[styles.pdSectionHead, { marginTop: 14 }]}>
+                {renderBoxStrip('inet', 'Internet Boxes', COLORS.primary, internetBoxes)}
+                <View style={[styles.pdSectionHead, { marginTop: 16 }]}>
                   <Feather name="tv" size={16} color="#8b5cf6" />
                   <Text style={styles.pdSectionTitle}>IPTV Subscribers</Text>
                   <SyncBtn label="Sync IPTV" color="#7c3aed" onPress={() => handleSyncIptvUsers(p)} busy={syncingIptvId === pid} />
                 </View>
                 {pCounts ? <StatStrip cards={iptvCards} /> : null}
-                <View style={[styles.pdSectionHead, { marginTop: 14 }]}>
+                {renderBoxStrip('iptv', 'IPTV Boxes', '#7c3aed', iptvBoxes)}
+                <View style={[styles.pdSectionHead, { marginTop: 16 }]}>
                   <Feather name="play-circle" size={16} color="#0ea5e9" />
                   <Text style={styles.pdSectionTitle}>OTT Subscribers</Text>
                   <SyncBtn label="Sync OTT" color="#0284c7" onPress={() => handleSyncOttUsers(p)} busy={syncingOttId === pid} />
@@ -4665,6 +4999,46 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                   ))}
                 </View>
                 )}
+                {!readOnly ? (
+                  <View style={[styles.pdTileGrid, { marginTop: 10 }]}>
+                    <TouchableOpacity style={styles.pdTile} onPress={openAllocateBoxModal}>
+                      <View style={[styles.pdTileIcon, { backgroundColor: '#0284c718' }]}>
+                        <Feather name="send" size={16} color="#0284c7" />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.pdTileLabel}>Allocate / Assign Boxes</Text>
+                        <Text style={styles.pdTileHint} numberOfLines={1}>
+                          Transfer boxes with plan & warranty
+                        </Text>
+                      </View>
+                      <Feather name="chevron-right" size={16} color="#94a3b8" />
+                    </TouchableOpacity>
+                    {(() => {
+                      const retrievable = partnerBoxOnus.filter((b) => {
+                        if (['not_configured', 'in_stock', 'configured', 'reserved'].includes(b.status)) return true;
+                        if (b.status === 'assigned') return !isCustomerRechargedActive(b.user_id);
+                        return false;
+                      });
+                      return (
+                        <TouchableOpacity
+                          style={styles.pdTile}
+                          onPress={() => openRetrieveBoxModal(retrievable)}
+                        >
+                          <View style={[styles.pdTileIcon, { backgroundColor: '#e11d4818' }]}>
+                            <Feather name="rotate-ccw" size={16} color="#e11d48" />
+                          </View>
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={styles.pdTileLabel}>Retrieve Inactive Boxes</Text>
+                            <Text style={styles.pdTileHint} numberOfLines={1}>
+                              {retrievable.length} inactive / stock box(es)
+                            </Text>
+                          </View>
+                          <Feather name="chevron-right" size={16} color="#94a3b8" />
+                        </TouchableOpacity>
+                      );
+                    })()}
+                  </View>
+                ) : null}
               </View>
               ) : null}
 
@@ -4687,7 +5061,8 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
               {/* NETWORK DEVICES (NMS) */}
               <PartnerDevices partner={p} />
             </>
-          ) : (
+            );
+          })() : (
             <>
               {/* PACKAGES: synced and assigned here, passed down to everyone below with the margins */}
               {!packagesFrom && (pPlanMap || can(user, 'combo.plans', 'view')) ? (
@@ -4774,6 +5149,264 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
         {renderAssignBranchesModal()}
         {renderComboModal()}
         {comboChannels ? <IptvChannelsModal pack={comboChannels} onClose={() => setComboChannels(null)} /> : null}
+
+        {/* MODAL: ALLOCATE / ASSIGN BOXES TO PARTNER WITH PLAN & WARRANTY */}
+        {showAllocateBoxModal && (
+          <Modal transparent animationType="fade" visible={showAllocateBoxModal} onRequestClose={() => setShowAllocateBoxModal(false)}>
+            <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'center', alignItems: 'center', padding: 16 }}>
+              <View style={{ width: '100%', maxWidth: 560, maxHeight: '90%', backgroundColor: '#ffffff', borderRadius: 14, overflow: 'hidden' }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 16, borderBottomWidth: 1, borderBottomColor: '#e2e8f0', backgroundColor: '#f8fafc' }}>
+                  <View>
+                    <Text style={{ fontSize: 15, fontWeight: '800', color: '#0f172a' }}>
+                      Allocate Configured Boxes to {p.partner_name}
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>
+                      Transfers configured boxes from stock by count.
+                    </Text>
+                  </View>
+                  <TouchableOpacity onPress={() => setShowAllocateBoxModal(false)} style={{ padding: 4 }}>
+                    <Feather name="x" size={18} color="#64748b" />
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ padding: 16 }}>
+                  <View style={{ backgroundColor: '#f0f9ff', borderWidth: 1, borderColor: '#bae6fd', borderRadius: 10, padding: 14, marginBottom: 16 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#0369a1', marginBottom: 8 }}>
+                      1. Boxes to Transfer (Configured Stock Available: {allocLoading ? '...' : allocUnassignedOnus.length})
+                    </Text>
+                    {allocLoading ? (
+                      <ActivityIndicator size="small" color="#0284c7" style={{ alignSelf: 'flex-start' }} />
+                    ) : allocUnassignedOnus.length === 0 ? (
+                      <Text style={{ fontSize: 12.5, color: '#dc2626', fontWeight: '600' }}>
+                        No configured boxes available in stock to transfer.
+                      </Text>
+                    ) : (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        <View style={{ flex: 1, minWidth: 180 }}>
+                          <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#334155', marginBottom: 4 }}>
+                            Number of Boxes (Count) *
+                          </Text>
+                          <TextInput
+                            style={{ height: 38, borderWidth: 1, borderColor: '#94a3b8', borderRadius: 8, paddingHorizontal: 12, fontSize: 14, fontWeight: '700', backgroundColor: '#ffffff', color: '#0f172a' }}
+                            keyboardType="numeric"
+                            placeholder={`1 - ${allocUnassignedOnus.length}`}
+                            placeholderTextColor="#94a3b8"
+                            value={allocCount}
+                            onChangeText={(t) => setAllocCount(t.replace(/[^0-9]/g, ''))}
+                          />
+                        </View>
+                        <View style={{ flexDirection: 'row', gap: 6, marginTop: 18 }}>
+                          {[5, 10, 25, allocUnassignedOnus.length]
+                            .filter((n, idx, arr) => n > 0 && n <= allocUnassignedOnus.length && arr.indexOf(n) === idx)
+                            .map((n) => (
+                              <TouchableOpacity
+                                key={n}
+                                onPress={() => setAllocCount(String(n))}
+                                style={{ paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#bae6fd' }}
+                              >
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#0284c7' }}>
+                                  {n === allocUnassignedOnus.length ? `All (${n})` : n}
+                                </Text>
+                              </TouchableOpacity>
+                            ))}
+                        </View>
+                      </View>
+                    )}
+                  </View>
+
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#334155', marginBottom: 6 }}>
+                    2. Plan (All Plans — Optional)
+                  </Text>
+                  <View style={{ marginBottom: 14 }}>
+                    <SearchSelect
+                      value={allocPlanId}
+                      onChange={(v) => setAllocPlanId(String(v || ''))}
+                      placeholder="-- No Plan / Select Plan (Optional) --"
+                      searchPlaceholder="Search plan by name or type (Combo, Internet, IPTV)..."
+                      options={[
+                        { value: '', label: '-- No Plan --', search: 'none no plan' },
+                        ...[
+                          { type: 'combo', tag: 'Combo', list: allocPlans.combo || [] },
+                          { type: 'internet', tag: 'Internet', list: allocPlans.internet || [] },
+                          { type: 'iptv', tag: 'IPTV', list: allocPlans.iptv || [] },
+                        ].flatMap((grp) =>
+                          grp.list.map((pl, idx) => {
+                            const id = pl.combo_id || pl.sub_plan_id || pl.plan_id || pl.pack_id || pl.id || idx;
+                            const label =
+                              pl.combo_name ||
+                              pl.group_name ||
+                              pl.sub_plan_name ||
+                              pl.plan_name ||
+                              pl.pack_name ||
+                              pl.name ||
+                              pl.title ||
+                              `Plan #${id}`;
+                            return {
+                              value: `${grp.type}:${id}`,
+                              label: `[${grp.tag}] ${label}`,
+                              sub: grp.tag,
+                              search: `${grp.tag} ${label} ${id}`,
+                            };
+                          })
+                        ),
+                      ]}
+                    />
+                  </View>
+
+                  <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#334155', marginBottom: 4 }}>Partner Warranty (Months)</Text>
+                      <TextInput
+                        style={{ height: 36, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, paddingHorizontal: 10, fontSize: 12.5 }}
+                        keyboardType="numeric"
+                        value={allocPartnerWarranty}
+                        onChangeText={(t) => setAllocPartnerWarranty(t.replace(/[^0-9]/g, ''))}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#334155', marginBottom: 4 }}>Customer Warranty (Months)</Text>
+                      <TextInput
+                        style={{ height: 36, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, paddingHorizontal: 10, fontSize: 12.5 }}
+                        keyboardType="numeric"
+                        value={allocCustWarranty}
+                        onChangeText={(t) => setAllocCustWarranty(t.replace(/[^0-9]/g, ''))}
+                      />
+                    </View>
+                  </View>
+
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#334155', marginBottom: 4 }}>Notes</Text>
+                  <TextInput
+                    style={{ height: 36, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, paddingHorizontal: 10, fontSize: 12.5 }}
+                    placeholder="Optional handover notes"
+                    placeholderTextColor="#94a3b8"
+                    value={allocNotes}
+                    onChangeText={setAllocNotes}
+                  />
+                </ScrollView>
+
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, padding: 14, borderTopWidth: 1, borderTopColor: '#e2e8f0' }}>
+                  <TouchableOpacity
+                    style={{ paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: '#cbd5e1' }}
+                    onPress={() => setShowAllocateBoxModal(false)}
+                    disabled={allocSubmitting}
+                  >
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#475569' }}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={{ paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8, backgroundColor: '#0284c7', opacity: allocSubmitting ? 0.7 : 1 }}
+                    onPress={submitAllocateBoxes}
+                    disabled={allocSubmitting}
+                  >
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#ffffff' }}>
+                      {allocSubmitting ? 'Allocating...' : 'Allocate Boxes'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          </Modal>
+        )}
+
+        {/* MODAL: RETRIEVE INACTIVE / UNUSED BOXES FROM PARTNER */}
+        {showRetrieveBoxModal && (
+          <Modal transparent animationType="fade" visible={showRetrieveBoxModal} onRequestClose={() => setShowRetrieveBoxModal(false)}>
+            <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'center', alignItems: 'center', padding: 16 }}>
+              <View style={{ width: '100%', maxWidth: 520, maxHeight: '88%', backgroundColor: '#ffffff', borderRadius: 14, overflow: 'hidden' }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 16, borderBottomWidth: 1, borderBottomColor: '#e2e8f0' }}>
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: '#0f172a' }}>
+                    Retrieve Inactive Boxes ({p.partner_name})
+                  </Text>
+                  <TouchableOpacity onPress={() => setShowRetrieveBoxModal(false)}>
+                    <Feather name="x" size={18} color="#64748b" />
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView style={{ padding: 16, maxHeight: 400 }}>
+                  {(() => {
+                    const retrievable = partnerBoxOnus.filter((b) => {
+                      if (['not_configured', 'in_stock', 'configured', 'reserved'].includes(b.status)) return true;
+                      if (b.status === 'assigned') {
+                        const st = b.user_id ? partnerBoxCustMap[String(b.user_id)] || '' : '';
+                        return !(st === 'active' || st === 'online' || st === 'recharged');
+                      }
+                      return false;
+                    });
+                    if (retrievable.length === 0) {
+                      return <Text style={{ fontSize: 12.5, color: '#64748b', textAlign: 'center', paddingVertical: 16 }}>No inactive or stock boxes to retrieve.</Text>;
+                    }
+                    return (
+                      <>
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155', marginBottom: 8 }}>
+                          Select Boxes to Retrieve ({retrieveSelectedIds.length} / {retrievable.length})
+                        </Text>
+                        {retrievable.map((b) => {
+                          const checked = retrieveSelectedIds.includes(b.id);
+                          return (
+                            <TouchableOpacity
+                              key={b.id}
+                              onPress={() =>
+                                setRetrieveSelectedIds((prev) =>
+                                  prev.includes(b.id) ? prev.filter((x) => x !== b.id) : [...prev, b.id]
+                                )
+                              }
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 8,
+                                paddingHorizontal: 10,
+                                paddingVertical: 8,
+                                borderWidth: 1,
+                                borderColor: checked ? '#fda4af' : '#e2e8f0',
+                                backgroundColor: checked ? '#fff1f2' : '#f8fafc',
+                                borderRadius: 8,
+                                marginBottom: 6,
+                              }}
+                            >
+                              <Feather name={checked ? 'check-square' : 'square'} size={15} color={checked ? '#e11d48' : '#94a3b8'} />
+                              <View style={{ flex: 1, minWidth: 0 }}>
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f172a' }} numberOfLines={1}>
+                                  {b.serial_no || b.mac_address || `ONU #${b.id}`}
+                                </Text>
+                                <Text style={{ fontSize: 10.5, color: '#64748b' }} numberOfLines={1}>
+                                  {[b.vendor_name, b.model_name, b.status === 'assigned' ? `Inactive Cust #${b.user_id || '-'}` : b.status].filter(Boolean).join(' · ')}
+                                </Text>
+                              </View>
+                            </TouchableOpacity>
+                          );
+                        })}
+                        <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#334155', marginTop: 8, marginBottom: 4 }}>Reason / Notes</Text>
+                        <TextInput
+                          style={{ height: 36, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, paddingHorizontal: 10, fontSize: 12.5 }}
+                          value={retrieveNotes}
+                          onChangeText={setRetrieveNotes}
+                        />
+                      </>
+                    );
+                  })()}
+                </ScrollView>
+
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, padding: 14, borderTopWidth: 1, borderTopColor: '#e2e8f0' }}>
+                  <TouchableOpacity
+                    style={{ paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: '#cbd5e1' }}
+                    onPress={() => setShowRetrieveBoxModal(false)}
+                    disabled={retrieveSubmitting}
+                  >
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#475569' }}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={{ paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8, backgroundColor: '#e11d48', opacity: retrieveSubmitting ? 0.7 : 1 }}
+                    onPress={submitRetrieveBoxes}
+                    disabled={retrieveSubmitting}
+                  >
+                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#ffffff' }}>
+                      {retrieveSubmitting ? 'Retrieving...' : 'Retrieve Selected'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          </Modal>
+        )}
       </View>
     );
   }

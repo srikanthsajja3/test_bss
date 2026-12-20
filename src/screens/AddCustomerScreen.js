@@ -858,6 +858,22 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
   const [tvName, setTvName] = useState(''); // no Pioneer box: Android / Smart TV name (optional)
   const [tvStb, setTvStb] = useState('');
   const [stbCheck, setStbCheck] = useState({ status: 'idle', message: '' });
+
+  // Optional: assign an ONU/box from inventory when creating a customer
+  const [availableBoxes, setAvailableBoxes] = useState([]);
+  const [selectedBoxId, setSelectedBoxId] = useState('');
+  useEffect(() => {
+    let gone = false;
+    OneBssApi.getInventoryOnus({ limit: 200, ...(operatorId ? { partner_id: operatorId } : {}) })
+      .then((res) => {
+        if (gone || !res?.ok) return;
+        const list = res.data?.onus || res.data?.data || [];
+        const free = list.filter((o) => ['not_configured', 'in_stock', 'configured'].includes(o.status));
+        setAvailableBoxes(free);
+      })
+      .catch(() => {});
+    return () => { gone = true; };
+  }, [operatorId]);
   useEffect(() => {
     if (!operatorId) return;
     let alive = true;
@@ -1466,6 +1482,15 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
         return;
       }
       toast.success('Internet account created successfully');
+      const createdCustId = res.data?.user_id;
+      if (selectedBoxId && createdCustId) {
+        const boxRes = await OneBssApi.updateInventoryOnu(Number(selectedBoxId), {
+          status: 'assigned',
+          user_id: createdCustId,
+        });
+        if (boxRes?.ok) toast.success('Inventory box assigned to customer');
+        else toast.warn(`Box not assigned: ${errMsg(boxRes, 'assign from Inventory')}`);
+      }
       // combo: the IPTV / OTT accounts, made now and linked to the new internet account
       if (combo && (needIptv || needOtt)) {
         const internetId = res.data?.internet_account_id;
@@ -1757,6 +1782,22 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
           </View>
         </>
       )}
+      {availableBoxes.length > 0 ? field(
+        <>
+          <Label>ASSIGN INVENTORY BOX (OPTIONAL)</Label>
+          <Dropdown
+            items={availableBoxes.map((b) => ({
+              id: String(b.id),
+              label: `${b.serial_no || '—'}${b.mac_address ? ` · ${b.mac_address}` : ''}${b.model_name ? ` (${b.model_name})` : ''}`,
+            }))}
+            selected={selectedBoxId}
+            onSelect={(id) => setSelectedBoxId(String(id))}
+            placeholder="-- Select Box from Stock (Optional) --"
+            emptyText="No available boxes in stock"
+            disabled={locked}
+          />
+        </>
+      ) : null}
     </>
   );
 

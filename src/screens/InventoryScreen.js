@@ -60,7 +60,7 @@ const TABLE_COLS = {
   status:   { width: 125, paddingRight: 8 },
   assigned: { flex: 1.4, minWidth: 140, paddingRight: 8 },
   purchase: { width: 130, paddingRight: 8 },
-  actions:  { width: 105, alignItems: 'flex-end', justifyContent: 'center' },
+  actions:  { width: 155, alignItems: 'flex-end', justifyContent: 'center' },
 };
 
 export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }) => {
@@ -111,6 +111,12 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
   const [assignTargetPartnerId, setAssignTargetPartnerId] = useState('');
   const [assignNotes, setAssignNotes] = useState('');
   const [assigningItem, setAssigningItem] = useState(null);
+  const [assignPlanType, setAssignPlanType] = useState('combo');
+  const [assignPlanId, setAssignPlanId] = useState('');
+  const [assignPartnerWarrantyMonths, setAssignPartnerWarrantyMonths] = useState('12');
+  const [assignCustomerWarrantyMonths, setAssignCustomerWarrantyMonths] = useState('12');
+  const [assignStockRequestId, setAssignStockRequestId] = useState(null);
+  const [availablePlans, setAvailablePlans] = useState({ combo: [], internet: [], iptv: [] });
 
   // Filtering & Pagination states
   const [selectedStatus, setSelectedStatus] = useState('all');
@@ -120,6 +126,7 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [viewMode, setViewMode] = useState('table'); // 'table' (default) or 'cards' on mobile
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
 
   // Active Full-Page Tab: 'inward' (default) | 'devices' | 'configured' | 'catalog' | 'scanner' | 'add'
   // a page the role does not allow falls back to the devices list
@@ -187,6 +194,16 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
     });
   };
 
+  const hasActiveFilters = Boolean(searchQuery.trim()) || hasActiveColSearch || selectedStatus !== 'all' || Boolean(selectedBatchFilter);
+
+  const resetAllFilters = () => {
+    setSearchQuery('');
+    clearColSearch();
+    setSelectedStatus('all');
+    setSelectedBatchFilter(null);
+    setPage(1);
+  };
+
   // Dropdown filter options for column filters
   const vendorFilterOptions = useMemo(() => {
     const opts = [{ value: 'all', label: 'All Vendors' }];
@@ -244,21 +261,17 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
       { value: 'master', label: 'Master Stock' },
     ];
     const seen = new Set();
-    assignablePartners.forEach((p) => {
-      const name = p.partner_name || p.name;
-      if (name && !seen.has(name.toLowerCase())) {
-        seen.add(name.toLowerCase());
-        opts.push({ value: name, label: name });
-      }
-    });
+    const names = [];
     onus.forEach((o) => {
       if (o.assigned_partner_name && !seen.has(o.assigned_partner_name.toLowerCase())) {
         seen.add(o.assigned_partner_name.toLowerCase());
-        opts.push({ value: o.assigned_partner_name, label: o.assigned_partner_name });
+        names.push(o.assigned_partner_name);
       }
     });
+    names.sort((a, b) => a.localeCompare(b));
+    names.forEach((name) => opts.push({ value: name, label: name }));
     return opts;
-  }, [assignablePartners, onus]);
+  }, [onus]);
 
   // Modals state
   const [showAddModal, setShowAddModal] = useState(false);
@@ -293,6 +306,45 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
   const [editStatus, setEditStatus] = useState('not_configured');
   const [editMac, setEditMac] = useState('');
   const [editSerial, setEditSerial] = useState('');
+  const [editPolId, setEditPolId] = useState('');
+  const [editPolPass, setEditPolPass] = useState('');
+
+  // Bulk Mark Configured modal
+  const [showBulkConfigModal, setShowBulkConfigModal] = useState(false);
+  const [bulkPolId, setBulkPolId] = useState('');
+  const [bulkPolPass, setBulkPolPass] = useState('');
+
+  // Operator: Assign box to customer modal
+  const [assignCustomerItem, setAssignCustomerItem] = useState(null);
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [customerResults, setCustomerResults] = useState([]);
+  const [customerLoading, setCustomerLoading] = useState(false);
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
+
+  // Stock Requests (Operator requests boxes; Admin/Superadmin approves/fulfills)
+  const [stockRequests, setStockRequests] = useState([]);
+  const [showStockRequestModal, setShowStockRequestModal] = useState(false);
+  const [showRequestsListModal, setShowRequestsListModal] = useState(false);
+  const [reqModelId, setReqModelId] = useState('');
+  const [reqQuantity, setReqQuantity] = useState('5');
+  const [reqNotes, setReqNotes] = useState('');
+  const [reqSubmitting, setReqSubmitting] = useState(false);
+
+  // Admin: Operator Stock Analytics (highest offline/unused stock + controls)
+  const [showAnalyticsModal, setShowAnalyticsModal] = useState(false);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [analyticsSearch, setAnalyticsSearch] = useState('');
+  const [analyticsSort, setAnalyticsSort] = useState('offline'); // 'offline' | 'total' | 'assigned'
+  const [analyticsRows, setAnalyticsRows] = useState([]);
+
+  const openEditModal = (item) => {
+    setEditItem(item);
+    setEditStatus(item.status);
+    setEditMac(item.mac_address || '');
+    setEditSerial(item.serial_no);
+    setEditPolId(item.username || item.pol_id || '');
+    setEditPolPass(item.password || item.pol_pass || '');
+  };
 
   // 1. Fetch live Stats, Vendors, and Assignable Partners from DB
   const loadStatsAndVendors = async () => {
@@ -323,11 +375,15 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
     else setLoading(true);
 
     try {
+      const clientSideAssignedFilter = !isOperator && selectedStatus === 'assigned';
+      const clientSideOperatorFilter = isOperator && (selectedStatus === 'operator_stock' || selectedStatus === 'faulty');
       const params = {
-        limit: pageSize,
-        offset: (page - 1) * pageSize,
+        limit: clientSideAssignedFilter || clientSideOperatorFilter ? 500 : pageSize,
+        offset: clientSideAssignedFilter || clientSideOperatorFilter ? 0 : (page - 1) * pageSize,
       };
-      if (selectedStatus !== 'all') params.status = selectedStatus;
+      if (selectedStatus !== 'all' && !clientSideAssignedFilter && !clientSideOperatorFilter) {
+        params.status = selectedStatus;
+      }
       if (selectedPartnerFilter !== 'all') params.partner_id = selectedPartnerFilter;
       if (selectedVendor !== 'all') params.vendor_id = selectedVendor;
       if (selectedType !== 'all') params.type = selectedType;
@@ -347,11 +403,35 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
       setLoading(false);
       setRefreshing(false);
     }
-  }, [pageSize, page, selectedStatus, selectedPartnerFilter, selectedVendor, selectedType, selectedBatchFilter, searchQuery]);
+  }, [pageSize, page, selectedStatus, isOperator, selectedPartnerFilter, selectedVendor, selectedType, selectedBatchFilter, searchQuery]);
 
   // Client-side Column-specific filtered rows
   const filteredOnus = useMemo(() => {
     let rows = onus;
+    if (!isOperator && selectedStatus === 'assigned') {
+      rows = rows.filter((o) => Boolean(o.assigned_partner_id) || o.status === 'assigned');
+    } else if (isOperator && selectedStatus === 'operator_stock') {
+      rows = rows.filter((o) => ['not_configured', 'in_stock', 'configured', 'reserved'].includes(o.status));
+    } else if (isOperator && selectedStatus === 'faulty') {
+      rows = rows.filter((o) => o.status === 'faulty' || o.status === 'in_repair');
+    }
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase().trim();
+      rows = rows.filter((o) =>
+        [
+          o.serial_no,
+          o.mac_address,
+          o.vendor_name,
+          o.model_name,
+          o.pon_type,
+          o.assigned_partner_name,
+          o.status,
+          o.username,
+        ]
+          .filter(Boolean)
+          .some((field) => String(field).toLowerCase().includes(q))
+      );
+    }
     if (colSearch.serial.trim()) {
       const q = colSearch.serial.toLowerCase().trim();
       rows = rows.filter((o) => String(o.serial_no || '').toLowerCase().includes(q));
@@ -410,11 +490,21 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
       });
     }
     return rows;
-  }, [onus, colSearch]);
+  }, [onus, colSearch, isOperator, selectedStatus]);
+
+  const loadStockRequests = useCallback(async () => {
+    try {
+      const res = await OneBssApi.getInventoryStockRequests();
+      if (res.ok && Array.isArray(res.data?.requests)) {
+        setStockRequests(res.data.requests);
+      }
+    } catch (e) {}
+  }, []);
 
   useEffect(() => {
     loadStatsAndVendors();
-  }, [refreshSignal, selectedPartnerFilter]);
+    loadStockRequests();
+  }, [refreshSignal, selectedPartnerFilter, loadStockRequests]);
 
   useEffect(() => {
     loadOnus();
@@ -435,7 +525,7 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
     }
   };
 
-  const openAssignModal = (item = null) => {
+  const openAssignModal = (item = null, preset = null) => {
     if (assignablePartners.length === 0) {
       OneBssApi.getInventoryAssignablePartners().then((res) => {
         if (res.ok && Array.isArray(res.data?.data)) {
@@ -443,15 +533,48 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
         }
       });
     }
+    if (
+      availablePlans.combo.length === 0 &&
+      availablePlans.internet.length === 0 &&
+      availablePlans.iptv.length === 0
+    ) {
+      const pid = user?.partner_id || 1111;
+      Promise.all([
+        OneBssApi.getComboPlans(pid, true).catch(() => ({ ok: false })),
+        OneBssApi.getInternetPlans(pid).catch(() => ({ ok: false })),
+        OneBssApi.getIptvPlans(pid).catch(() => ({ ok: false })),
+      ]).then(([cRes, iRes, tvRes]) => {
+        const toArr = (r) => {
+          if (!r?.ok || !r.data) return [];
+          const d = r.data.plans || r.data.data || r.data.combos || r.data;
+          return Array.isArray(d) ? d : [];
+        };
+        setAvailablePlans({
+          combo: toArr(cRes),
+          internet: toArr(iRes),
+          iptv: toArr(tvRes),
+        });
+      });
+    }
     if (item) {
       setAssigningItem(item);
       setSelectedOnuIds([item.id]);
       setAssignTargetPartnerId(item.assigned_partner_id ? String(item.assigned_partner_id) : '');
+      setAssignPlanType(item.plan_type || 'combo');
+      setAssignPlanId(item.plan_id ? String(item.plan_id) : '');
+      setAssignPartnerWarrantyMonths(item.partner_warranty_months != null ? String(item.partner_warranty_months) : '12');
+      setAssignCustomerWarrantyMonths(item.customer_warranty_months != null ? String(item.customer_warranty_months) : '12');
+      setAssignStockRequestId(null);
     } else {
       setAssigningItem(null);
-      setAssignTargetPartnerId('');
+      setAssignTargetPartnerId(preset?.partnerId ? String(preset.partnerId) : '');
+      setAssignPlanType('combo');
+      setAssignPlanId('');
+      setAssignPartnerWarrantyMonths('12');
+      setAssignCustomerWarrantyMonths('12');
+      setAssignStockRequestId(preset?.stockRequestId || null);
     }
-    setAssignNotes('');
+    setAssignNotes(preset?.notes || '');
     setShowAssignModal(true);
   };
 
@@ -466,7 +589,29 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
     }
     setActionLoading(true);
     try {
-      const res = await OneBssApi.assignInventoryOnu(selectedOnuIds, assignTargetPartnerId, assignNotes);
+      const planList = availablePlans[assignPlanType] || [];
+      const matchedPlan = planList.find(
+        (pl) => String(pl.combo_id || pl.plan_id || pl.id || '') === String(assignPlanId)
+      );
+      const planName = matchedPlan
+        ? matchedPlan.combo_name || matchedPlan.plan_name || matchedPlan.name || matchedPlan.title || ''
+        : '';
+      const extraPayload = {
+        plan_type: assignPlanType !== 'none' && assignPlanId ? assignPlanType : null,
+        plan_id: assignPlanType !== 'none' && assignPlanId ? Number(assignPlanId) : null,
+        plan_name: assignPlanType !== 'none' && planName ? planName : null,
+        partner_warranty_months:
+          assignPartnerWarrantyMonths !== '' ? Number(assignPartnerWarrantyMonths) : null,
+        customer_warranty_months:
+          assignCustomerWarrantyMonths !== '' ? Number(assignCustomerWarrantyMonths) : null,
+        stock_request_id: assignStockRequestId || null,
+      };
+      const res = await OneBssApi.assignInventoryOnu(
+        selectedOnuIds,
+        assignTargetPartnerId,
+        assignNotes,
+        extraPayload
+      );
       if (res.ok) {
         toast.success(res.data?.message || 'Device(s) assigned successfully!');
         setShowAssignModal(false);
@@ -474,8 +619,11 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
         setAssigningItem(null);
         setAssignNotes('');
         setAssignTargetPartnerId('');
+        setAssignPlanId('');
+        setAssignStockRequestId(null);
         loadStatsAndVendors();
         loadOnus();
+        loadStockRequests();
       } else {
         toast.error(res.data?.message || 'Failed to assign device(s)');
       }
@@ -536,12 +684,18 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
   // Handle Edit/Status Update Submission
   const handleEditSubmit = async () => {
     if (!editItem) return;
+    if (editStatus === 'configured' && (!editPolId.trim() || !editPolPass.trim())) {
+      toast.error('Please enter both POL ID and POL Password to mark as Configured.');
+      return;
+    }
     setActionLoading(true);
-    const res = await OneBssApi.updateInventoryOnu(editItem.id, {
+    const payload = {
       status: editStatus,
       mac_address: editMac.trim() || null,
       serial_no: editSerial.trim() || editItem.serial_no,
-    });
+      ...(editStatus === 'configured' ? { username: editPolId.trim(), password: editPolPass.trim(), pol_id: editPolId.trim(), pol_pass: editPolPass.trim() } : {}),
+    };
+    const res = await OneBssApi.updateInventoryOnu(editItem.id, payload);
     setActionLoading(false);
 
     if (res.ok) {
@@ -554,17 +708,35 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
     }
   };
 
-  // Handle Bulk Mark as Configured
-  const handleBulkMarkAsConfigured = async () => {
+  // Handle Bulk Mark as Configured (requires pol_id & pol_pass)
+  const handleBulkMarkAsConfigured = () => {
     if (selectedOnuIds.length === 0) return;
+    setBulkPolId('');
+    setBulkPolPass('');
+    setShowBulkConfigModal(true);
+  };
+
+  const submitBulkMarkAsConfigured = async () => {
+    if (selectedOnuIds.length === 0) return;
+    if (!bulkPolId.trim() || !bulkPolPass.trim()) {
+      toast.error('Please enter both POL ID and POL Password.');
+      return;
+    }
     setActionLoading(true);
     let successCount = 0;
     try {
       for (const id of selectedOnuIds) {
-        const res = await OneBssApi.updateInventoryOnu(id, { status: 'configured' });
+        const res = await OneBssApi.updateInventoryOnu(id, {
+          status: 'configured',
+          username: bulkPolId.trim(),
+          password: bulkPolPass.trim(),
+          pol_id: bulkPolId.trim(),
+          pol_pass: bulkPolPass.trim(),
+        });
         if (res.ok) successCount++;
       }
       toast.success(`${successCount} device(s) marked as Configured!`);
+      setShowBulkConfigModal(false);
       setSelectedOnuIds([]);
       loadStatsAndVendors();
       loadOnus();
@@ -572,6 +744,169 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
       toast.error('Failed to update devices to configured');
     } finally {
       setActionLoading(false);
+    }
+  };
+
+  // Operator: Open Assign to Customer modal & search customers
+  const openAssignCustomerModal = (item) => {
+    setAssignCustomerItem(item);
+    setCustomerSearch('');
+    setSelectedCustomer(null);
+    setCustomerResults([]);
+  };
+
+  useEffect(() => {
+    if (!assignCustomerItem) return undefined;
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      setCustomerLoading(true);
+      const res = await OneBssApi.getCustomersList(1, 30, '', customerSearch.trim());
+      if (cancelled) return;
+      setCustomerLoading(false);
+      const list = res.ok ? (res.data?.customers || res.data?.data || []) : [];
+      setCustomerResults(Array.isArray(list) ? list : []);
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [assignCustomerItem, customerSearch]);
+
+  const submitAssignCustomer = async () => {
+    if (!assignCustomerItem || !selectedCustomer) {
+      toast.warning('Please select a customer.');
+      return;
+    }
+    setActionLoading(true);
+    const custId = selectedCustomer.id || selectedCustomer.user_id || selectedCustomer.cust_id;
+    const custName = selectedCustomer.full_name || selectedCustomer.name || selectedCustomer.username || '';
+    const res = await OneBssApi.updateInventoryOnu(assignCustomerItem.id, {
+      status: 'assigned',
+      user_id: custId,
+    });
+    setActionLoading(false);
+    if (res.ok) {
+      toast.success(`Box assigned to ${custName || 'customer'}!`);
+      setAssignCustomerItem(null);
+      loadStatsAndVendors();
+      loadOnus();
+    } else {
+      toast.error(res.data?.message || 'Failed to assign box to customer');
+    }
+  };
+
+  const handleSubmitStockRequest = async () => {
+    const qty = parseInt(reqQuantity, 10);
+    if (!qty || qty <= 0) {
+      toast.warn('Enter a valid quantity (> 0)');
+      return;
+    }
+    const chosenModel = allModels.find((m) => String(m.id) === String(reqModelId));
+    setReqSubmitting(true);
+    const res = await OneBssApi.createInventoryStockRequest({
+      vendor_id: chosenModel?.vendor_id || null,
+      model_id: chosenModel?.id || null,
+      pon_type: chosenModel?.type || null,
+      quantity: qty,
+      notes: reqNotes.trim(),
+    });
+    setReqSubmitting(false);
+    if (res.ok) {
+      toast.success(res.data?.message || 'Stock request submitted!');
+      setShowStockRequestModal(false);
+      setReqQuantity('5');
+      setReqNotes('');
+      loadStockRequests();
+    } else {
+      toast.error(res.data?.message || 'Failed to submit stock request');
+    }
+  };
+
+  const handleUpdateStockRequestStatus = async (reqId, status) => {
+    setReqSubmitting(true);
+    const res = await OneBssApi.updateInventoryStockRequest(reqId, status);
+    setReqSubmitting(false);
+    if (res.ok) {
+      toast.success(res.data?.message || `Request updated to ${status}`);
+      loadStockRequests();
+    } else {
+      toast.error(res.data?.message || 'Failed to update stock request');
+    }
+  };
+
+  const loadOperatorAnalytics = useCallback(async () => {
+    setAnalyticsLoading(true);
+    try {
+      const first = await OneBssApi.getInventoryOnus({ limit: 500, offset: 0 });
+      let all = first.ok ? (first.data?.onus || first.data?.data || []) : [];
+      const total = Number(first.data?.total || all.length);
+      if (total > 500 && all.length === 500) {
+        const second = await OneBssApi.getInventoryOnus({ limit: 500, offset: 500 });
+        if (second.ok) {
+          all = [...all, ...(second.data?.onus || second.data?.data || [])];
+        }
+      }
+      const byOp = {};
+      all.forEach((o) => {
+        if (!o.assigned_partner_id) return;
+        const pid = String(o.assigned_partner_id);
+        if (!byOp[pid]) {
+          byOp[pid] = {
+            partner_id: pid,
+            partner_name: o.assigned_partner_name || `Partner #${pid}`,
+            company_name: o.assigned_company_name || '',
+            partner_mobile: o.assigned_partner_mobile || '',
+            total: 0,
+            offline: 0, // not_configured + in_stock + configured + reserved
+            assignedCustomer: 0,
+            faulty: 0,
+            unusedIds: [],
+          };
+        }
+        const row = byOp[pid];
+        row.total += 1;
+        if (o.status === 'assigned') {
+          row.assignedCustomer += 1;
+        } else if (o.status === 'faulty' || o.status === 'in_repair') {
+          row.faulty += 1;
+        } else {
+          row.offline += 1;
+          if (['not_configured', 'in_stock', 'configured'].includes(o.status)) {
+            row.unusedIds.push(o.id);
+          }
+        }
+      });
+      const list = Object.values(byOp).map((r) => ({
+        ...r,
+        utilizationPct: r.total > 0 ? Math.round((r.assignedCustomer / r.total) * 100) : 0,
+      }));
+      setAnalyticsRows(list);
+    } catch (e) {
+      toast.error('Failed to load stock analytics');
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }, []);
+
+  const handleRecallUnusedFromOperator = async (opRow) => {
+    if (!opRow?.unusedIds?.length) {
+      toast.info('No unused stock to recall from this operator.');
+      return;
+    }
+    setActionLoading(true);
+    const res = await OneBssApi.assignInventoryOnu(
+      opRow.unusedIds,
+      0,
+      `Recalled ${opRow.unusedIds.length} unused box(es) via Stock Analytics`
+    );
+    setActionLoading(false);
+    if (res.ok) {
+      toast.success(`Recalled ${opRow.unusedIds.length} unused box(es) from ${opRow.partner_name} back to Master Stock!`);
+      loadStatsAndVendors();
+      loadOnus();
+      loadOperatorAnalytics();
+    } else {
+      toast.error(res.data?.message || 'Failed to recall unused stock');
     }
   };
 
@@ -684,6 +1019,44 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
               {isSuper ? 'Master Inventory' : isOperator ? 'My Assigned Devices' : 'Branch Inventory'}
             </Text>
           </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {!isOperator ? (
+              <TouchableOpacity
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#0f172a', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 }}
+                onPress={() => {
+                  setShowAnalyticsModal(true);
+                  loadOperatorAnalytics();
+                }}
+              >
+                <Feather name="bar-chart-2" size={14} color="#ffffff" />
+                <Text style={{ color: '#ffffff', fontSize: 12.5, fontWeight: '700' }}>Stock Analytics</Text>
+              </TouchableOpacity>
+            ) : null}
+            {isOperator ? (
+              <TouchableOpacity
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#0284c7', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 }}
+                onPress={() => setShowStockRequestModal(true)}
+              >
+                <Feather name="plus-circle" size={14} color="#ffffff" />
+                <Text style={{ color: '#ffffff', fontSize: 12.5, fontWeight: '700' }}>Request Stock</Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#cbd5e1', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 }}
+              onPress={() => {
+                loadStockRequests();
+                setShowRequestsListModal(true);
+              }}
+            >
+              <Feather name="inbox" size={14} color="#0f172a" />
+              <Text style={{ color: '#0f172a', fontSize: 12.5, fontWeight: '700' }}>
+                {isOperator ? 'My Requests' : 'Stock Requests'}
+                {stockRequests.filter((r) => r.status === 'pending').length > 0
+                  ? ` (${stockRequests.filter((r) => r.status === 'pending').length})`
+                  : ''}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* ======================================================== */}
@@ -741,150 +1114,325 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
               </View>
             )}
 
-            {/* 2. KPI Metrics Cards */}
-            <View style={[styles.metricsGrid, isMobile && styles.metricsGridMobile]}>
-          {/* Card: Total */}
-          <TouchableOpacity
-            style={[styles.metricCard, isMobile && styles.metricCardMobile, selectedStatus === 'all' && styles.metricCardActive]}
-            onPress={() => { setSelectedStatus('all'); setPage(1); }}
-          >
-            <View style={styles.metricCardHead}>
-              <Text style={styles.metricCardLabel}>TOTAL ONUS</Text>
-              <View style={[styles.metricIconBox, { backgroundColor: '#f1f5f9' }]}>
-                <Feather name="package" size={14} color="#0f172a" />
-              </View>
-            </View>
-            <Text style={[styles.metricCardVal, isMobile && { fontSize: 20 }]}>{stats.total}</Text>
-          </TouchableOpacity>
-
-          {/* Card: Not Configured (formerly In Stock) */}
-          <TouchableOpacity
-            style={[styles.metricCard, isMobile && styles.metricCardMobile, (selectedStatus === 'not_configured' || selectedStatus === 'in_stock') && styles.metricCardActive]}
-            onPress={() => { setSelectedStatus('not_configured'); setPage(1); }}
-          >
-            <View style={styles.metricCardHead}>
-              <Text style={[styles.metricCardLabel, { color: '#d97706' }]}>NOT CONFIGURED</Text>
-              <View style={[styles.metricIconBox, { backgroundColor: '#fef3c7' }]}>
-                <Feather name="box" size={14} color="#d97706" />
-              </View>
-            </View>
-            <Text style={[styles.metricCardVal, { color: '#d97706' }, isMobile && { fontSize: 20 }]}>
-              {(stats.not_configured ?? 0) + (stats.in_stock ?? 0)}
-            </Text>
-          </TouchableOpacity>
-
-          {/* Card: Configured Boxes */}
-          <TouchableOpacity
-            style={[styles.metricCard, isMobile && styles.metricCardMobile, selectedStatus === 'configured' && styles.metricCardActive]}
-            onPress={() => { setSelectedStatus('configured'); setPage(1); }}
-          >
-            <View style={styles.metricCardHead}>
-              <Text style={[styles.metricCardLabel, { color: '#0284c7' }]}>CONFIGURED</Text>
-              <View style={[styles.metricIconBox, { backgroundColor: '#e0f2fe' }]}>
-                <MaterialCommunityIcons name="checkbox-marked-circle-outline" size={15} color="#0284c7" />
-              </View>
-            </View>
-            <Text style={[styles.metricCardVal, { color: '#0284c7' }, isMobile && { fontSize: 20 }]}>
-              {stats.configured || onus.filter((o) => o.status === 'configured').length}
-            </Text>
-          </TouchableOpacity>
-
-          {/* Card: Assigned */}
-          <TouchableOpacity
-            style={[styles.metricCard, isMobile && styles.metricCardMobile, selectedStatus === 'assigned' && styles.metricCardActive]}
-            onPress={() => { setSelectedStatus('assigned'); setPage(1); }}
-          >
-            <View style={styles.metricCardHead}>
-              <Text style={[styles.metricCardLabel, { color: '#1d4ed8' }]}>ASSIGNED</Text>
-              <View style={[styles.metricIconBox, { backgroundColor: '#dbeafe' }]}>
-                <Feather name="wifi" size={14} color="#2563eb" />
-              </View>
-            </View>
-            <Text style={[styles.metricCardVal, { color: '#1d4ed8' }, isMobile && { fontSize: 20 }]}>
-              {Math.max(Number(stats.assigned || 0), Number(stats.assigned_to_operators || 0)) ||
-                (stats.total === 0 && onus.length > 0
-                  ? onus.filter((o) => o.status === 'assigned' || !!o.assigned_partner_id).length
-                  : 0)}
-            </Text>
-          </TouchableOpacity>
-
-          {/* Card: Faulty & In Repair */}
-          <TouchableOpacity
-            style={[styles.metricCard, isMobile && styles.metricCardMobile, (selectedStatus === 'faulty' || selectedStatus === 'in_repair') && styles.metricCardActive]}
-            onPress={() => { setSelectedStatus('faulty'); setPage(1); }}
-          >
-            <View style={styles.metricCardHead}>
-              <Text style={[styles.metricCardLabel, { color: '#b91c1c' }]}>FAULTY / REPAIR</Text>
-              <View style={[styles.metricIconBox, { backgroundColor: '#fee2e2' }]}>
-                <Feather name="alert-triangle" size={14} color="#dc2626" />
-              </View>
-            </View>
-            <Text style={[styles.metricCardVal, { color: '#b91c1c' }, isMobile && { fontSize: 20 }]}>
-              {(stats.faulty || 0) + (stats.in_repair || 0)}
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* ======================================================== */}
-        {/* 3. Filter Chips Line (Horizontal Swipeable)              */}
-        {/* ======================================================== */}
-        <View style={[styles.chipRowWrapper, isMobile && { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
-            {[
-              { id: 'all', label: 'All ONUs', count: stats.total },
-              { id: 'not_configured', label: 'Not Configured', count: (stats.not_configured ?? 0) + (stats.in_stock ?? 0) },
-              { id: 'configured', label: 'Configured Boxes', count: stats.configured || onus.filter((o) => o.status === 'configured').length },
-              {
-                id: 'assigned',
-                label: 'Assigned',
-                count:
-                  Math.max(Number(stats.assigned || 0), Number(stats.assigned_to_operators || 0)) ||
-                  (stats.total === 0 && onus.length > 0
-                    ? onus.filter((o) => o.status === 'assigned' || !!o.assigned_partner_id).length
-                    : 0),
-              },
-              { id: 'faulty', label: 'Faulty', count: stats.faulty },
-              { id: 'in_repair', label: 'In Repair', count: stats.in_repair },
-              { id: 'retired', label: 'Retired', count: stats.retired },
-            ].map((chip) => {
-              const active =
-                selectedStatus === chip.id ||
-                (chip.id === 'not_configured' && (selectedStatus === 'not_configured' || selectedStatus === 'in_stock'));
-              return (
-                <TouchableOpacity
-                  key={chip.id}
-                  style={[styles.chip, active && styles.chipActive]}
-                  onPress={() => { setSelectedStatus(chip.id); setPage(1); }}
-                >
-                  <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                    {chip.label}
-                  </Text>
-                  <View style={[styles.chipBadge, active && styles.chipBadgeActive]}>
-                    <Text style={[styles.chipBadgeText, active && styles.chipBadgeTextActive]}>
-                      {chip.count ?? 0}
+            {/* 2. KPI Stats Row (DHCP Devices Format) */}
+            <View style={[styles.statsRow, isMobile && styles.statsRowMobile]}>
+              {isOperator ? (
+                <>
+                  <TouchableOpacity
+                    style={[
+                      styles.statCard,
+                      isMobile && styles.statCardMobile,
+                      { borderLeftColor: '#f59e0b' },
+                      selectedStatus === 'operator_stock' && styles.statCardSelected,
+                    ]}
+                    onPress={() => { setSelectedStatus(selectedStatus === 'operator_stock' ? 'all' : 'operator_stock'); setPage(1); }}
+                  >
+                    <Text style={styles.statLabel}>STOCK</Text>
+                    <Text style={[styles.statVal, { color: '#d97706' }]}>
+                      {(stats.not_configured ?? 0) + (stats.in_stock ?? 0) + (stats.configured ?? 0) + (stats.reserved ?? 0)}
                     </Text>
-                  </View>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-          {isMobile && (
-            <View style={[styles.viewModeToggleRow, { marginLeft: 8 }]}>
-              <TouchableOpacity
-                style={[styles.viewModeBtn, viewMode === 'table' && styles.viewModeBtnActive]}
-                onPress={() => setViewMode('table')}
-              >
-                <Feather name="grid" size={12} color={viewMode === 'table' ? '#ffffff' : '#475569'} />
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.viewModeBtn, viewMode === 'cards' && styles.viewModeBtnActive]}
-                onPress={() => setViewMode('cards')}
-              >
-                <Feather name="list" size={12} color={viewMode === 'cards' ? '#ffffff' : '#475569'} />
-              </TouchableOpacity>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.statCard,
+                      isMobile && styles.statCardMobile,
+                      { borderLeftColor: '#ef4444' },
+                      selectedStatus === 'faulty' && styles.statCardSelected,
+                    ]}
+                    onPress={() => { setSelectedStatus(selectedStatus === 'faulty' ? 'all' : 'faulty'); setPage(1); }}
+                  >
+                    <Text style={styles.statLabel}>FAULTY</Text>
+                    <Text style={[styles.statVal, { color: '#dc2626' }]}>
+                      {(stats.faulty || 0) + (stats.in_repair || 0)}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.statCard,
+                      isMobile && styles.statCardMobile,
+                      { borderLeftColor: '#3b82f6' },
+                      selectedStatus === 'assigned' && styles.statCardSelected,
+                    ]}
+                    onPress={() => { setSelectedStatus(selectedStatus === 'assigned' ? 'all' : 'assigned'); setPage(1); }}
+                  >
+                    <Text style={styles.statLabel}>ASSIGNED TO CUSTOMER</Text>
+                    <Text style={[styles.statVal, { color: '#2563eb' }]}>
+                      {stats.assigned || 0}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <>
+                  <TouchableOpacity
+                    style={[
+                      styles.statCard,
+                      isMobile && styles.statCardMobile,
+                      { borderLeftColor: '#3b82f6' },
+                      selectedStatus === 'all' && styles.statCardSelected,
+                    ]}
+                    onPress={() => { setSelectedStatus('all'); setPage(1); }}
+                  >
+                    <Text style={styles.statLabel}>TOTAL ONUS</Text>
+                    <Text style={styles.statVal}>{stats.total}</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.statCard,
+                      isMobile && styles.statCardMobile,
+                      { borderLeftColor: '#f59e0b' },
+                      (selectedStatus === 'not_configured' || selectedStatus === 'in_stock') && styles.statCardSelected,
+                    ]}
+                    onPress={() => { setSelectedStatus('not_configured'); setPage(1); }}
+                  >
+                    <Text style={styles.statLabel}>NOT CONFIGURED</Text>
+                    <Text style={[styles.statVal, { color: '#d97706' }]}>
+                      {(stats.not_configured ?? 0) + (stats.in_stock ?? 0)}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.statCard,
+                      isMobile && styles.statCardMobile,
+                      { borderLeftColor: '#0ea5e9' },
+                      selectedStatus === 'configured' && styles.statCardSelected,
+                    ]}
+                    onPress={() => { setSelectedStatus('configured'); setPage(1); }}
+                  >
+                    <Text style={styles.statLabel}>CONFIGURED</Text>
+                    <Text style={[styles.statVal, { color: '#0284c7' }]}>
+                      {stats.configured || onus.filter((o) => o.status === 'configured').length}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.statCard,
+                      isMobile && styles.statCardMobile,
+                      { borderLeftColor: '#10b981' },
+                      selectedStatus === 'assigned' && styles.statCardSelected,
+                    ]}
+                    onPress={() => { setSelectedStatus('assigned'); setPage(1); }}
+                  >
+                    <Text style={styles.statLabel}>ASSIGNED</Text>
+                    <Text style={[styles.statVal, { color: '#059669' }]}>
+                      {Math.max(Number(stats.assigned || 0), Number(stats.assigned_to_operators || 0)) ||
+                        (stats.total === 0 && onus.length > 0
+                          ? onus.filter((o) => o.status === 'assigned' || !!o.assigned_partner_id).length
+                          : 0)}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.statCard,
+                      isMobile && styles.statCardMobile,
+                      { borderLeftColor: '#ef4444' },
+                      (selectedStatus === 'faulty' || selectedStatus === 'in_repair') && styles.statCardSelected,
+                    ]}
+                    onPress={() => { setSelectedStatus('faulty'); setPage(1); }}
+                  >
+                    <Text style={styles.statLabel}>FAULTY / REPAIR</Text>
+                    <Text style={[styles.statVal, { color: '#dc2626' }]}>
+                      {(stats.faulty || 0) + (stats.in_repair || 0)}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
             </View>
-          )}
-        </View>
+
+            {/* ======================================================== */}
+            {/* 3. Action Controls & Filters Bar (DHCP Devices Format)   */}
+            {/* ======================================================== */}
+            <View style={[styles.controlsCard, isMobile && styles.controlsCardMobile]}>
+              <View style={[styles.controlsRow, isMobile && styles.controlsRowMobile]}>
+                {/* Global Search Box */}
+                <View style={[styles.searchWrapper, isMobile && styles.searchWrapperMobile]}>
+                  <Feather name="search" size={16} color="#64748b" style={{ marginRight: 8 }} />
+                  <TextInput
+                    style={styles.searchInput}
+                    placeholder="Search serial, MAC, vendor, model, partner..."
+                    placeholderTextColor="#94a3b8"
+                    value={searchQuery}
+                    onChangeText={(val) => {
+                      setSearchQuery(val);
+                      setPage(1);
+                    }}
+                  />
+                  {searchQuery ? (
+                    <TouchableOpacity onPress={() => { setSearchQuery(''); setPage(1); }} style={{ padding: 4 }}>
+                      <Feather name="x" size={14} color="#94a3b8" />
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+
+                {/* Quick Status Filter Tabs */}
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={isMobile ? { width: '100%' } : { flexGrow: 0 }}
+                  contentContainerStyle={[styles.filterTabs, isMobile && styles.filterTabsMobile]}
+                >
+                  {(isOperator
+                    ? [
+                        {
+                          id: 'operator_stock',
+                          label: 'Stock',
+                          count: (stats.not_configured ?? 0) + (stats.in_stock ?? 0) + (stats.configured ?? 0) + (stats.reserved ?? 0),
+                        },
+                        { id: 'faulty', label: 'Faulty', count: (stats.faulty || 0) + (stats.in_repair || 0) },
+                        { id: 'assigned', label: 'Assigned to Customer', count: stats.assigned || 0 },
+                      ]
+                    : [
+                        { id: 'all', label: 'All', count: stats.total },
+                        { id: 'not_configured', label: 'Not Configured', count: (stats.not_configured ?? 0) + (stats.in_stock ?? 0) },
+                        { id: 'configured', label: 'Configured', count: stats.configured || onus.filter((o) => o.status === 'configured').length },
+                        {
+                          id: 'assigned',
+                          label: 'Assigned',
+                          count:
+                            Math.max(Number(stats.assigned || 0), Number(stats.assigned_to_operators || 0)) ||
+                            (stats.total === 0 && onus.length > 0
+                              ? onus.filter((o) => o.status === 'assigned' || !!o.assigned_partner_id).length
+                              : 0),
+                        },
+                        { id: 'faulty', label: 'Faulty', count: stats.faulty },
+                        { id: 'in_repair', label: 'In Repair', count: stats.in_repair },
+                        { id: 'retired', label: 'Retired', count: stats.retired },
+                      ]
+                  ).map((st) => {
+                    const active =
+                      selectedStatus === st.id ||
+                      (st.id === 'not_configured' && (selectedStatus === 'not_configured' || selectedStatus === 'in_stock'));
+                    return (
+                      <TouchableOpacity
+                        key={st.id}
+                        style={[styles.filterChip, active && styles.filterChipActive]}
+                        onPress={() => {
+                          setSelectedStatus(isOperator && active ? 'all' : st.id);
+                          setPage(1);
+                        }}
+                      >
+                        <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
+                          {st.label} ({st.count ?? 0})
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                {/* Mobile View Mode & Filter Toggle */}
+                {isMobile && (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <TouchableOpacity
+                      style={[styles.mobileFilterToggleBtn, hasActiveFilters && styles.mobileFilterToggleBtnActive]}
+                      onPress={() => setMobileFilterOpen(!mobileFilterOpen)}
+                    >
+                      <Feather name="filter" size={13} color={hasActiveFilters ? '#2563eb' : '#64748b'} />
+                      <Text style={[styles.mobileFilterToggleText, hasActiveFilters && { color: '#2563eb', fontWeight: '700' }]}>
+                        {hasActiveFilters ? 'Filters Active' : 'Column Filters'}
+                      </Text>
+                      <Feather name={mobileFilterOpen ? 'chevron-up' : 'chevron-down'} size={13} color="#64748b" />
+                    </TouchableOpacity>
+
+                    <View style={styles.dhcpViewModeToggle}>
+                      <TouchableOpacity
+                        style={[styles.dhcpViewModeBtn, viewMode === 'cards' && styles.dhcpViewModeBtnActive]}
+                        onPress={() => setViewMode('cards')}
+                      >
+                        <Feather name="grid" size={14} color={viewMode === 'cards' ? '#2563eb' : '#64748b'} />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.dhcpViewModeBtn, viewMode === 'table' && styles.dhcpViewModeBtnActive]}
+                        onPress={() => setViewMode('table')}
+                      >
+                        <Feather name="list" size={14} color={viewMode === 'table' ? '#2563eb' : '#64748b'} />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
+
+                {/* Reset All Filters Button */}
+                {hasActiveFilters && (
+                  <TouchableOpacity style={styles.btnResetAll} onPress={resetAllFilters}>
+                    <Feather name="x-circle" size={14} color="#dc2626" style={{ marginRight: 5 }} />
+                    <Text style={styles.btnResetAllText}>Clear Filters</Text>
+                  </TouchableOpacity>
+                )}
+
+                {/* Refresh Button */}
+                <TouchableOpacity
+                  style={[styles.btnSync, isMobile && styles.btnSyncMobile, refreshing && { opacity: 0.7 }]}
+                  onPress={() => { loadStatsAndVendors(); loadOnus(true); }}
+                  disabled={refreshing}
+                >
+                  {refreshing ? (
+                    <ActivityIndicator size="small" color="#ffffff" style={{ marginRight: 6 }} />
+                  ) : (
+                    <Feather name="refresh-cw" size={14} color="#ffffff" style={{ marginRight: 6 }} />
+                  )}
+                  <Text style={styles.btnSyncText}>{refreshing ? 'Syncing...' : 'Refresh'}</Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* Collapsible Column Filter Panel on Mobile */}
+              {isMobile && mobileFilterOpen && (
+                <View style={styles.mobileFilterDrawer}>
+                  <Text style={styles.mobileFilterTitle}>COLUMN FILTERS</Text>
+
+                  <View style={styles.mFilterField}>
+                    <Text style={styles.mFilterFieldLabel}>Serial No:</Text>
+                    <TextInput
+                      style={styles.mFilterInput}
+                      placeholder="Filter by Serial..."
+                      placeholderTextColor="#94a3b8"
+                      value={colSearch.serial}
+                      onChangeText={(val) => {
+                        setColSearch((c) => ({ ...c, serial: val }));
+                        setPage(1);
+                      }}
+                    />
+                  </View>
+
+                  <View style={styles.mFilterField}>
+                    <Text style={styles.mFilterFieldLabel}>MAC Address:</Text>
+                    <TextInput
+                      style={styles.mFilterInput}
+                      placeholder="Filter by MAC..."
+                      placeholderTextColor="#94a3b8"
+                      value={colSearch.mac}
+                      onChangeText={(val) => {
+                        setColSearch((c) => ({ ...c, mac: val }));
+                        setPage(1);
+                      }}
+                    />
+                  </View>
+
+                  <View style={styles.mFilterField}>
+                    <Text style={styles.mFilterFieldLabel}>Purchase Date:</Text>
+                    <TextInput
+                      style={styles.mFilterInput}
+                      placeholder="Filter YYYY-MM-DD..."
+                      placeholderTextColor="#94a3b8"
+                      value={colSearch.purchase}
+                      onChangeText={(val) => {
+                        setColSearch((c) => ({ ...c, purchase: val }));
+                        setPage(1);
+                      }}
+                    />
+                  </View>
+
+                  {hasActiveFilters && (
+                    <TouchableOpacity style={styles.mFilterClearBtn} onPress={resetAllFilters}>
+                      <Text style={styles.mFilterClearBtnText}>Clear All Filters</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
+            </View>
 
         {/* ======================================================== */}
         {/* 4. ONU Data Presentation: Table (Mobile & Desktop)       */}
@@ -1053,15 +1601,20 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
                         </TouchableOpacity>
                       )}
 
+                      {isOperator && item.status !== 'assigned' && (
+                        <TouchableOpacity
+                          style={[styles.mActionBtn, { borderColor: '#6ee7b7', backgroundColor: '#ecfdf5' }]}
+                          onPress={() => openAssignCustomerModal(item)}
+                        >
+                          <Feather name="user-plus" size={13} color="#059669" />
+                          <Text style={[styles.mActionBtnText, { color: '#059669' }]}>Assign to Customer</Text>
+                        </TouchableOpacity>
+                      )}
+
                       {canEditDevice && (
                         <TouchableOpacity
                           style={[styles.mActionBtn, { borderColor: '#cbd5e1' }]}
-                          onPress={() => {
-                            setEditItem(item);
-                            setEditStatus(item.status);
-                            setEditMac(item.mac_address || '');
-                            setEditSerial(item.serial_no);
-                          }}
+                          onPress={() => openEditModal(item)}
                         >
                           <Feather name="edit-2" size={13} color="#475569" />
                           <Text style={[styles.mActionBtnText, { color: '#475569' }]}>Edit / Status</Text>
@@ -1574,15 +2127,21 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
                             </TouchableOpacity>
                           )}
 
+                          {isOperator && item.status !== 'assigned' && (
+                            <TouchableOpacity
+                              style={[styles.rowActionBtn, { backgroundColor: '#ecfdf5', borderColor: '#6ee7b7', width: 'auto', paddingHorizontal: 9, height: 28, flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }]}
+                              onPress={() => openAssignCustomerModal(item)}
+                              title="Assign to Customer"
+                            >
+                              <Feather name="user-plus" size={12} color="#059669" />
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#059669', whiteSpace: 'nowrap' }}>Assign</Text>
+                            </TouchableOpacity>
+                          )}
+
                           {canEditDevice && (
                             <TouchableOpacity
                               style={styles.rowActionBtn}
-                              onPress={() => {
-                                setEditItem(item);
-                                setEditStatus(item.status);
-                                setEditMac(item.mac_address || '');
-                                setEditSerial(item.serial_no);
-                              }}
+                              onPress={() => openEditModal(item)}
                               title="Edit ONU"
                             >
                               <Feather name="edit-2" size={12} color="#475569" />
@@ -1721,6 +2280,91 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
                     Devices will move along the hierarchy to the selected operator or branch.
                   </Text>
                 </View>
+
+                {/* Plan / Combo Plan Assignment */}
+                {assignTargetPartnerId !== '0' && (
+                  <>
+                    <View style={styles.formGroup}>
+                      <Text style={styles.formLabel}>Plan Type & Plan (Optional)</Text>
+                      <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+                        {[
+                          { id: 'combo', label: 'Combo Plan' },
+                          { id: 'internet', label: 'Internet' },
+                          { id: 'iptv', label: 'IPTV' },
+                          { id: 'none', label: 'No Plan' },
+                        ].map((pt) => {
+                          const active = assignPlanType === pt.id;
+                          return (
+                            <TouchableOpacity
+                              key={pt.id}
+                              onPress={() => {
+                                setAssignPlanType(pt.id);
+                                setAssignPlanId('');
+                              }}
+                              style={{
+                                flex: 1,
+                                paddingVertical: 6,
+                                borderRadius: 6,
+                                borderWidth: 1,
+                                borderColor: active ? '#0284c7' : '#cbd5e1',
+                                backgroundColor: active ? '#e0f2fe' : '#ffffff',
+                                alignItems: 'center',
+                              }}
+                            >
+                              <Text style={{ fontSize: 11.5, fontWeight: '700', color: active ? '#0369a1' : '#475569' }}>
+                                {pt.label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                      {assignPlanType !== 'none' && (
+                        <select
+                          style={styles.formSelect}
+                          value={assignPlanId}
+                          onChange={(e) => setAssignPlanId(e.target.value)}
+                        >
+                          <option value="">-- Select {assignPlanType.toUpperCase()} Plan --</option>
+                          {(availablePlans[assignPlanType] || []).map((pl) => {
+                            const id = pl.combo_id || pl.plan_id || pl.id;
+                            const label = pl.combo_name || pl.plan_name || pl.name || pl.title || `Plan #${id}`;
+                            return (
+                              <option key={id} value={id}>
+                                {label}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      )}
+                    </View>
+
+                    {/* Partner-Level & Customer-Level Warranty */}
+                    <View style={{ flexDirection: 'row', gap: 10 }}>
+                      <View style={[styles.formGroup, { flex: 1 }]}>
+                        <Text style={styles.formLabel}>Partner Warranty (Months)</Text>
+                        <TextInput
+                          style={styles.formInput}
+                          placeholder="e.g. 12"
+                          placeholderTextColor="#94a3b8"
+                          keyboardType="numeric"
+                          value={assignPartnerWarrantyMonths}
+                          onChangeText={(t) => setAssignPartnerWarrantyMonths(t.replace(/[^0-9]/g, ''))}
+                        />
+                      </View>
+                      <View style={[styles.formGroup, { flex: 1 }]}>
+                        <Text style={styles.formLabel}>Customer Warranty (Months)</Text>
+                        <TextInput
+                          style={styles.formInput}
+                          placeholder="e.g. 12"
+                          placeholderTextColor="#94a3b8"
+                          keyboardType="numeric"
+                          value={assignCustomerWarrantyMonths}
+                          onChangeText={(t) => setAssignCustomerWarrantyMonths(t.replace(/[^0-9]/g, ''))}
+                        />
+                      </View>
+                    </View>
+                  </>
+                )}
 
                 {/* Optional Transfer Note */}
                 <View style={styles.formGroup}>
@@ -2018,6 +2662,34 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
                     onChangeText={setEditMac}
                   />
                 </View>
+
+                {editStatus === 'configured' && (
+                  <>
+                    <View style={styles.formGroup}>
+                      <Text style={styles.formLabel}>POL ID (Box Login ID) *</Text>
+                      <TextInput
+                        style={styles.formInput}
+                        placeholder="Enter box login ID (pol_id)"
+                        placeholderTextColor="#94a3b8"
+                        value={editPolId}
+                        onChangeText={setEditPolId}
+                        autoCapitalize="none"
+                      />
+                    </View>
+                    <View style={styles.formGroup}>
+                      <Text style={styles.formLabel}>POL Password (Box Password) *</Text>
+                      <TextInput
+                        style={styles.formInput}
+                        placeholder="Enter box password (pol_pass)"
+                        placeholderTextColor="#94a3b8"
+                        value={editPolPass}
+                        onChangeText={setEditPolPass}
+                        secureTextEntry
+                        autoCapitalize="none"
+                      />
+                    </View>
+                  </>
+                )}
               </View>
 
               <View style={styles.modalFooter}>
@@ -2039,6 +2711,576 @@ export const InventoryScreen = ({ user, refreshSignal, initialTab, onTabChange }
                   ) : (
                     <Text style={styles.submitBtnText}>Save Changes</Text>
                   )}
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* ======================================================== */}
+      {/* 7B. Modal: BULK MARK AS CONFIGURED (pol_id & pol_pass)   */}
+      {/* ======================================================== */}
+      {showBulkConfigModal && (
+        <Modal transparent animationType="fade" visible={showBulkConfigModal} onRequestClose={() => setShowBulkConfigModal(false)}>
+          <View style={styles.modalBackdrop}>
+            <View style={[styles.modalBox, isMobile && { width: '92%' }]}>
+              <View style={styles.modalHead}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <MaterialCommunityIcons name="checkbox-marked-circle-outline" size={18} color="#0284c7" />
+                  <Text style={styles.modalTitle}>Mark {selectedOnuIds.length} Box(es) as Configured</Text>
+                </View>
+                <TouchableOpacity onPress={() => setShowBulkConfigModal(false)}>
+                  <Feather name="x" size={18} color="#64748b" />
+                </TouchableOpacity>
+              </View>
+
+              <View style={{ padding: 18 }}>
+                <View style={styles.formGroup}>
+                  <Text style={styles.formLabel}>POL ID (Box Login ID) *</Text>
+                  <TextInput
+                    style={styles.formInput}
+                    placeholder="Enter box login ID (pol_id)"
+                    placeholderTextColor="#94a3b8"
+                    value={bulkPolId}
+                    onChangeText={setBulkPolId}
+                    autoCapitalize="none"
+                  />
+                </View>
+                <View style={styles.formGroup}>
+                  <Text style={styles.formLabel}>POL Password (Box Password) *</Text>
+                  <TextInput
+                    style={styles.formInput}
+                    placeholder="Enter box password (pol_pass)"
+                    placeholderTextColor="#94a3b8"
+                    value={bulkPolPass}
+                    onChangeText={setBulkPolPass}
+                    secureTextEntry
+                    autoCapitalize="none"
+                  />
+                </View>
+              </View>
+
+              <View style={styles.modalFooter}>
+                <TouchableOpacity
+                  style={styles.cancelBtn}
+                  onPress={() => setShowBulkConfigModal(false)}
+                  disabled={actionLoading}
+                >
+                  <Text style={styles.cancelBtnText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.submitBtn, { backgroundColor: '#0284c7' }]}
+                  onPress={submitBulkMarkAsConfigured}
+                  disabled={actionLoading}
+                >
+                  {actionLoading ? (
+                    <ActivityIndicator size="small" color="#ffffff" />
+                  ) : (
+                    <Text style={styles.submitBtnText}>Confirm Configured</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* ======================================================== */}
+      {/* 7C. Modal: OPERATOR ASSIGN BOX TO CUSTOMER               */}
+      {/* ======================================================== */}
+      {assignCustomerItem && (
+        <Modal transparent animationType="fade" visible={!!assignCustomerItem} onRequestClose={() => setAssignCustomerItem(null)}>
+          <View style={styles.modalBackdrop}>
+            <View style={[styles.modalBox, isMobile && { width: '92%' }]}>
+              <View style={styles.modalHead}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Feather name="user-plus" size={17} color="#059669" />
+                  <Text style={styles.modalTitle}>Assign Box to Customer</Text>
+                </View>
+                <TouchableOpacity onPress={() => setAssignCustomerItem(null)}>
+                  <Feather name="x" size={18} color="#64748b" />
+                </TouchableOpacity>
+              </View>
+
+              <View style={{ padding: 18 }}>
+                <View style={styles.editHeaderBox}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#0f172a' }}>
+                    {assignCustomerItem.vendor_name} {assignCustomerItem.model_name} · SN: {assignCustomerItem.serial_no}
+                  </Text>
+                  {assignCustomerItem.mac_address ? (
+                    <Text style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                      MAC: {assignCustomerItem.mac_address}
+                    </Text>
+                  ) : null}
+                </View>
+
+                <View style={styles.formGroup}>
+                  <Text style={styles.formLabel}>Search Customer (Name, Mobile, or Username)</Text>
+                  <TextInput
+                    style={styles.formInput}
+                    placeholder="Type customer name or mobile..."
+                    placeholderTextColor="#94a3b8"
+                    value={customerSearch}
+                    onChangeText={setCustomerSearch}
+                  />
+                </View>
+
+                <ScrollView style={{ maxHeight: 220, borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 8 }}>
+                  {customerLoading ? (
+                    <ActivityIndicator size="small" color="#059669" style={{ marginVertical: 16 }} />
+                  ) : customerResults.length === 0 ? (
+                    <Text style={{ fontSize: 12, color: '#64748b', textAlign: 'center', padding: 14 }}>
+                      No matching customers found.
+                    </Text>
+                  ) : (
+                    customerResults.map((c) => {
+                      const cid = c.id || c.user_id || c.cust_id;
+                      const selId = selectedCustomer?.id || selectedCustomer?.user_id || selectedCustomer?.cust_id;
+                      const active = selId && cid === selId;
+                      return (
+                        <TouchableOpacity
+                          key={String(cid)}
+                          style={{
+                            paddingHorizontal: 12,
+                            paddingVertical: 10,
+                            borderBottomWidth: 1,
+                            borderBottomColor: '#f1f5f9',
+                            backgroundColor: active ? '#ecfdf5' : '#ffffff',
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                          }}
+                          onPress={() => setSelectedCustomer(c)}
+                        >
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ fontSize: 13, fontWeight: '700', color: '#0f172a' }}>
+                              {c.full_name || c.name || c.username}
+                            </Text>
+                            <Text style={{ fontSize: 11, color: '#64748b' }}>
+                              {[c.username, c.mobile || c.phone].filter(Boolean).join(' · ')}
+                            </Text>
+                          </View>
+                          {active ? <Feather name="check-circle" size={16} color="#059669" /> : null}
+                        </TouchableOpacity>
+                      );
+                    })
+                  )}
+                </ScrollView>
+              </View>
+
+              <View style={styles.modalFooter}>
+                <TouchableOpacity
+                  style={styles.cancelBtn}
+                  onPress={() => setAssignCustomerItem(null)}
+                  disabled={actionLoading}
+                >
+                  <Text style={styles.cancelBtnText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.submitBtn, { backgroundColor: '#059669' }, !selectedCustomer && { opacity: 0.5 }]}
+                  onPress={submitAssignCustomer}
+                  disabled={actionLoading || !selectedCustomer}
+                >
+                  {actionLoading ? (
+                    <ActivityIndicator size="small" color="#ffffff" />
+                  ) : (
+                    <Text style={styles.submitBtnText}>Assign to Customer</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* ======================================================== */}
+      {/* 7D. Modal: OPERATOR CREATE STOCK REQUEST                 */}
+      {/* ======================================================== */}
+      {showStockRequestModal && (
+        <Modal transparent animationType="fade" visible={showStockRequestModal} onRequestClose={() => setShowStockRequestModal(false)}>
+          <View style={styles.modalBackdrop}>
+            <View style={[styles.modalBox, isMobile && { width: '92%' }]}>
+              <View style={styles.modalHead}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Feather name="package" size={17} color="#0284c7" />
+                  <Text style={styles.modalTitle}>Request Stock from Master Inventory</Text>
+                </View>
+                <TouchableOpacity onPress={() => setShowStockRequestModal(false)}>
+                  <Feather name="x" size={18} color="#64748b" />
+                </TouchableOpacity>
+              </View>
+
+              <View style={{ padding: 18 }}>
+                <View style={styles.formGroup}>
+                  <Text style={styles.formLabel}>Box Model (Optional)</Text>
+                  <select
+                    style={styles.formSelect}
+                    value={reqModelId}
+                    onChange={(e) => setReqModelId(e.target.value)}
+                  >
+                    <option value="">Any Available Model</option>
+                    {allModels.map((m) => (
+                      <option key={m.id} value={String(m.id)}>
+                        {m.vendor_name ? `${m.vendor_name} · ` : ''}{m.model_name} ({m.type || 'GPON'})
+                      </option>
+                    ))}
+                  </select>
+                </View>
+                <View style={styles.formGroup}>
+                  <Text style={styles.formLabel}>Quantity *</Text>
+                  <TextInput
+                    style={styles.formInput}
+                    keyboardType="numeric"
+                    value={reqQuantity}
+                    onChangeText={(t) => setReqQuantity(t.replace(/[^0-9]/g, ''))}
+                    placeholder="e.g. 10"
+                    placeholderTextColor="#94a3b8"
+                  />
+                </View>
+                <View style={styles.formGroup}>
+                  <Text style={styles.formLabel}>Notes (Optional)</Text>
+                  <TextInput
+                    style={[styles.formInput, { height: 70, paddingTop: 8, textAlignVertical: 'top' }]}
+                    multiline
+                    value={reqNotes}
+                    onChangeText={setReqNotes}
+                    placeholder="Urgency, branch, or remarks..."
+                    placeholderTextColor="#94a3b8"
+                  />
+                </View>
+              </View>
+
+              <View style={styles.modalFooter}>
+                <TouchableOpacity style={styles.cancelBtn} onPress={() => setShowStockRequestModal(false)} disabled={reqSubmitting}>
+                  <Text style={styles.cancelBtnText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.submitBtn, { backgroundColor: '#0284c7' }]}
+                  onPress={handleSubmitStockRequest}
+                  disabled={reqSubmitting}
+                >
+                  {reqSubmitting ? <ActivityIndicator size="small" color="#ffffff" /> : <Text style={styles.submitBtnText}>Submit Request</Text>}
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* ======================================================== */}
+      {/* 7E. Modal: STOCK REQUESTS LIST                           */}
+      {/* ======================================================== */}
+      {showRequestsListModal && (
+        <Modal transparent animationType="fade" visible={showRequestsListModal} onRequestClose={() => setShowRequestsListModal(false)}>
+          <View style={styles.modalBackdrop}>
+            <View style={[styles.modalBox, { maxWidth: 640 }, isMobile && { width: '94%' }]}>
+              <View style={styles.modalHead}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Feather name="inbox" size={17} color="#0284c7" />
+                  <Text style={styles.modalTitle}>{isOperator ? 'My Stock Requests' : 'Operator Stock Requests'}</Text>
+                </View>
+                <TouchableOpacity onPress={() => setShowRequestsListModal(false)}>
+                  <Feather name="x" size={18} color="#64748b" />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView style={{ maxHeight: 420, padding: 16 }}>
+                {stockRequests.length === 0 ? (
+                  <Text style={{ fontSize: 13, color: '#64748b', textAlign: 'center', paddingVertical: 24 }}>
+                    No stock requests yet.
+                  </Text>
+                ) : (
+                  stockRequests.map((r) => {
+                    const stColor =
+                      r.status === 'fulfilled' || r.status === 'approved'
+                        ? { bg: '#d1fae5', fg: '#047857' }
+                        : r.status === 'rejected'
+                        ? { bg: '#fee2e2', fg: '#b91c1c' }
+                        : { bg: '#fef3c7', fg: '#b45309' };
+                    return (
+                      <View
+                        key={r.id}
+                        style={{
+                          borderWidth: 1,
+                          borderColor: '#e2e8f0',
+                          borderRadius: 10,
+                          padding: 12,
+                          marginBottom: 10,
+                          backgroundColor: '#f8fafc',
+                          gap: 6,
+                        }}
+                      >
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                          <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0f172a' }}>
+                            #{r.id} · {r.operator_name || r.partner_name} ({r.quantity} units)
+                          </Text>
+                          <View style={{ backgroundColor: stColor.bg, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10 }}>
+                            <Text style={{ fontSize: 11, fontWeight: '800', color: stColor.fg, textTransform: 'uppercase' }}>
+                              {r.status}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={{ fontSize: 12, color: '#475569' }}>
+                          {r.model_name ? `${r.vendor_name || ''} ${r.model_name} (${r.pon_type || 'GPON'})` : 'Any Model'}
+                          {r.notes ? ` · "${r.notes}"` : ''}
+                        </Text>
+                        {!isOperator && (r.status === 'pending' || r.status === 'approved') && (
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+                            {canAssign && (
+                              <TouchableOpacity
+                                style={{ backgroundColor: '#7c3aed', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                                onPress={() => {
+                                  const availableIds = onus
+                                    .filter((o) => !o.assigned_partner_id && ['configured', 'in_stock', 'not_configured'].includes(o.status))
+                                    .slice(0, Math.max(1, Number(r.quantity || 1)))
+                                    .map((o) => o.id);
+                                  if (availableIds.length > 0) {
+                                    setSelectedOnuIds(availableIds);
+                                  } else {
+                                    toast.warn('Select boxes in the inventory table to assign to this partner.');
+                                  }
+                                  setShowRequestsListModal(false);
+                                  openAssignModal(null, {
+                                    partnerId: r.partner_id,
+                                    stockRequestId: r.id,
+                                    notes: `Fulfilling Stock Request #${r.id}`,
+                                  });
+                                }}
+                              >
+                                <Text style={{ color: '#fff', fontSize: 11.5, fontWeight: '700' }}>Assign Boxes + Plan</Text>
+                              </TouchableOpacity>
+                            )}
+                            {r.status === 'pending' && (
+                              <>
+                                <TouchableOpacity
+                                  style={{ backgroundColor: '#059669', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                                  onPress={() => handleUpdateStockRequestStatus(r.id, 'approved')}
+                                  disabled={reqSubmitting}
+                                >
+                                  <Text style={{ color: '#fff', fontSize: 11.5, fontWeight: '700' }}>Approve</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  style={{ backgroundColor: '#0284c7', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                                  onPress={() => handleUpdateStockRequestStatus(r.id, 'fulfilled')}
+                                  disabled={reqSubmitting}
+                                >
+                                  <Text style={{ color: '#fff', fontSize: 11.5, fontWeight: '700' }}>Mark Fulfilled</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  style={{ backgroundColor: '#dc2626', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                                  onPress={() => handleUpdateStockRequestStatus(r.id, 'rejected')}
+                                  disabled={reqSubmitting}
+                                >
+                                  <Text style={{ color: '#fff', fontSize: 11.5, fontWeight: '700' }}>Reject</Text>
+                                </TouchableOpacity>
+                              </>
+                            )}
+                          </View>
+                        )}
+                      </View>
+                    );
+                  })
+                )}
+              </ScrollView>
+
+              <View style={styles.modalFooter}>
+                <TouchableOpacity style={styles.cancelBtn} onPress={() => setShowRequestsListModal(false)}>
+                  <Text style={styles.cancelBtnText}>Close</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* ======================================================== */}
+      {/* 7F. Modal: ADMIN STOCK ANALYTICS (HIGHEST OFFLINE STOCK) */}
+      {/* ======================================================== */}
+      {showAnalyticsModal && (
+        <Modal transparent animationType="fade" visible={showAnalyticsModal} onRequestClose={() => setShowAnalyticsModal(false)}>
+          <View style={styles.modalBackdrop}>
+            <View style={[styles.modalBox, { maxWidth: 820 }, isMobile && { width: '96%' }]}>
+              <View style={styles.modalHead}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Feather name="bar-chart-2" size={18} color="#0f172a" />
+                  <Text style={styles.modalTitle}>Operator Stock Analytics & Controls</Text>
+                </View>
+                <TouchableOpacity onPress={() => setShowAnalyticsModal(false)}>
+                  <Feather name="x" size={18} color="#64748b" />
+                </TouchableOpacity>
+              </View>
+
+              {(() => {
+                const sorted = [...analyticsRows]
+                  .filter((r) => {
+                    if (!analyticsSearch.trim()) return true;
+                    const q = analyticsSearch.toLowerCase();
+                    return (
+                      r.partner_name.toLowerCase().includes(q) ||
+                      r.company_name.toLowerCase().includes(q) ||
+                      r.partner_mobile.toLowerCase().includes(q)
+                    );
+                  })
+                  .sort((a, b) =>
+                    analyticsSort === 'total'
+                      ? b.total - a.total
+                      : analyticsSort === 'assigned'
+                      ? b.assignedCustomer - a.assignedCustomer
+                      : b.offline - a.offline
+                  );
+                const topOffline = [...analyticsRows].sort((a, b) => b.offline - a.offline)[0];
+                const totalOffline = analyticsRows.reduce((s, r) => s + r.offline, 0);
+                const totalAssignedCust = analyticsRows.reduce((s, r) => s + r.assignedCustomer, 0);
+
+                return (
+                  <View style={{ padding: 16, gap: 12 }}>
+                    {/* Summary KPIs */}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                      <View style={{ flex: 1.4, minWidth: 180, backgroundColor: '#fffbeb', borderWidth: 1, borderColor: '#fde68a', borderRadius: 10, padding: 10 }}>
+                        <Text style={{ fontSize: 10, fontWeight: '800', color: '#b45309' }}>HIGHEST OFFLINE / UNUSED STOCK</Text>
+                        <Text style={{ fontSize: 14, fontWeight: '800', color: '#0f172a', marginTop: 3 }} numberOfLines={1}>
+                          {topOffline ? `${topOffline.partner_name} (${topOffline.offline} boxes)` : '—'}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1, minWidth: 120, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, padding: 10 }}>
+                        <Text style={{ fontSize: 10, fontWeight: '800', color: '#64748b' }}>OPERATORS HOLDING</Text>
+                        <Text style={{ fontSize: 16, fontWeight: '800', color: '#0f172a', marginTop: 3 }}>{analyticsRows.length}</Text>
+                      </View>
+                      <View style={{ flex: 1, minWidth: 120, backgroundColor: '#fef3c7', borderWidth: 1, borderColor: '#fde68a', borderRadius: 10, padding: 10 }}>
+                        <Text style={{ fontSize: 10, fontWeight: '800', color: '#b45309' }}>TOTAL OFFLINE STOCK</Text>
+                        <Text style={{ fontSize: 16, fontWeight: '800', color: '#b45309', marginTop: 3 }}>{totalOffline}</Text>
+                      </View>
+                      <View style={{ flex: 1, minWidth: 120, backgroundColor: '#ecfdf5', borderWidth: 1, borderColor: '#a7f3d0', borderRadius: 10, padding: 10 }}>
+                        <Text style={{ fontSize: 10, fontWeight: '800', color: '#047857' }}>ASSIGNED TO CUSTOMERS</Text>
+                        <Text style={{ fontSize: 16, fontWeight: '800', color: '#047857', marginTop: 3 }}>{totalAssignedCust}</Text>
+                      </View>
+                    </View>
+
+                    {/* Search & Sort Controls */}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                      <TextInput
+                        style={[styles.formInput, { flex: 1, minWidth: 180, height: 36 }]}
+                        placeholder="Search operator name or mobile..."
+                        placeholderTextColor="#94a3b8"
+                        value={analyticsSearch}
+                        onChangeText={setAnalyticsSearch}
+                      />
+                      {[
+                        { id: 'offline', label: 'Highest Offline' },
+                        { id: 'total', label: 'Total Held' },
+                        { id: 'assigned', label: 'Customer Assigned' },
+                      ].map((opt) => (
+                        <TouchableOpacity
+                          key={opt.id}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 7,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: analyticsSort === opt.id ? '#0f172a' : '#cbd5e1',
+                            backgroundColor: analyticsSort === opt.id ? '#0f172a' : '#ffffff',
+                          }}
+                          onPress={() => setAnalyticsSort(opt.id)}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '700', color: analyticsSort === opt.id ? '#ffffff' : '#334155' }}>
+                            {opt.label}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+
+                    {/* Operator Breakdown List */}
+                    <ScrollView style={{ maxHeight: 370 }}>
+                      {analyticsLoading ? (
+                        <ActivityIndicator size="large" color="#0f172a" style={{ marginVertical: 28 }} />
+                      ) : sorted.length === 0 ? (
+                        <Text style={{ fontSize: 13, color: '#64748b', textAlign: 'center', paddingVertical: 24 }}>
+                          No operators currently holding inventory boxes.
+                        </Text>
+                      ) : (
+                        sorted.map((op, idx) => (
+                          <View
+                            key={op.partner_id}
+                            style={{
+                              borderWidth: 1,
+                              borderColor: idx === 0 && analyticsSort === 'offline' && op.offline > 0 ? '#f59e0b' : '#e2e8f0',
+                              backgroundColor: idx === 0 && analyticsSort === 'offline' && op.offline > 0 ? '#fffbeb' : '#ffffff',
+                              borderRadius: 10,
+                              padding: 12,
+                              marginBottom: 8,
+                              gap: 8,
+                            }}
+                          >
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                              <View style={{ flex: 1, minWidth: 180 }}>
+                                <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0f172a' }}>
+                                  #{idx + 1} · {op.partner_name}
+                                </Text>
+                                <Text style={{ fontSize: 11.5, color: '#64748b' }}>
+                                  {[op.company_name, op.partner_mobile].filter(Boolean).join(' · ') || `Partner #${op.partner_id}`}
+                                </Text>
+                              </View>
+                              <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap' }}>
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f172a' }}>Held: {op.total}</Text>
+                                <Text style={{ fontSize: 12, fontWeight: '800', color: '#d97706' }}>Offline: {op.offline}</Text>
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#047857' }}>Customer: {op.assignedCustomer}</Text>
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#dc2626' }}>Faulty: {op.faulty}</Text>
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: '#0284c7' }}>Used: {op.utilizationPct}%</Text>
+                              </View>
+                            </View>
+
+                            {/* Admin Controls */}
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                              <TouchableOpacity
+                                style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#eff6ff', borderWidth: 1, borderColor: '#bfdbfe', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                                onPress={() => {
+                                  setSelectedPartnerFilter(op.partner_id);
+                                  setPage(1);
+                                  setShowAnalyticsModal(false);
+                                }}
+                              >
+                                <Feather name="eye" size={12} color="#2563eb" />
+                                <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#2563eb' }}>View Boxes</Text>
+                              </TouchableOpacity>
+                              {canAssign && (
+                                <TouchableOpacity
+                                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#ecfdf5', borderWidth: 1, borderColor: '#a7f3d0', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                                  onPress={() => {
+                                    setShowAnalyticsModal(false);
+                                    setSelectedPartnerFilter(op.partner_id);
+                                    setAssignTargetPartnerId(op.partner_id);
+                                    setShowAssignModal(true);
+                                  }}
+                                >
+                                  <Feather name="send" size={12} color="#059669" />
+                                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#059669' }}>Assign More</Text>
+                                </TouchableOpacity>
+                              )}
+                              {canAssign && op.unusedIds.length > 0 && (
+                                <TouchableOpacity
+                                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#fef2f2', borderWidth: 1, borderColor: '#fecaca', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                                  onPress={() => handleRecallUnusedFromOperator(op)}
+                                  disabled={actionLoading}
+                                >
+                                  <Feather name="rotate-ccw" size={12} color="#dc2626" />
+                                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#dc2626' }}>
+                                    Recall Offline ({op.unusedIds.length})
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          </View>
+                        ))
+                      )}
+                    </ScrollView>
+                  </View>
+                );
+              })()}
+
+              <View style={styles.modalFooter}>
+                <TouchableOpacity style={styles.cancelBtn} onPress={() => setShowAnalyticsModal(false)}>
+                  <Text style={styles.cancelBtnText}>Close</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -2602,6 +3844,243 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#64748b',
     marginTop: 1,
+  },
+
+  // Metrics (DHCP Devices Style)
+  statsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+    marginBottom: 16,
+  },
+  statsRowMobile: {
+    gap: 8,
+  },
+  statCard: {
+    flex: 1,
+    minWidth: 150,
+    backgroundColor: '#ffffff',
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderLeftWidth: 4,
+  },
+  statCardMobile: {
+    minWidth: '47%',
+    flex: 1,
+    padding: 12,
+  },
+  statCardSelected: {
+    backgroundColor: '#f0fdf4',
+    borderColor: '#86efac',
+  },
+  statLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#64748b',
+    letterSpacing: 0.4,
+  },
+  statVal: {
+    fontSize: 22,
+    fontWeight: '800',
+    color: '#0f172a',
+    marginTop: 4,
+  },
+  controlsCard: {
+    backgroundColor: '#ffffff',
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    marginBottom: 16,
+  },
+  controlsCardMobile: {
+    padding: 10,
+  },
+  controlsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  controlsRowMobile: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 8,
+  },
+  searchWrapper: {
+    flex: 1,
+    minWidth: 220,
+    height: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    backgroundColor: '#ffffff',
+  },
+  searchWrapperMobile: {
+    width: '100%',
+    minWidth: '100%',
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 13,
+    color: '#0f172a',
+    outlineStyle: 'none',
+  },
+  filterTabs: {
+    flexDirection: 'row',
+    backgroundColor: '#f1f5f9',
+    borderRadius: 8,
+    padding: 3,
+    gap: 4,
+  },
+  filterTabsMobile: {
+    flexGrow: 1,
+  },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+    alignItems: 'center',
+  },
+  filterChipActive: {
+    backgroundColor: '#ffffff',
+    shadowColor: '#000',
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 1,
+  },
+  filterChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748b',
+  },
+  filterChipTextActive: {
+    color: '#0f172a',
+    fontWeight: '700',
+  },
+  mobileFilterToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  mobileFilterToggleBtnActive: {
+    backgroundColor: '#eff6ff',
+    borderColor: '#bfdbfe',
+  },
+  mobileFilterToggleText: {
+    fontSize: 12,
+    color: '#475569',
+    fontWeight: '600',
+  },
+  mobileFilterDrawer: {
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#e2e8f0',
+    gap: 8,
+  },
+  mobileFilterTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#64748b',
+    letterSpacing: 0.5,
+  },
+  mFilterField: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  mFilterFieldLabel: {
+    width: 100,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  mFilterInput: {
+    flex: 1,
+    height: 34,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    fontSize: 12,
+    backgroundColor: '#ffffff',
+    outlineStyle: 'none',
+  },
+  mFilterClearBtn: {
+    alignSelf: 'center',
+    marginTop: 4,
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    backgroundColor: '#fee2e2',
+    borderRadius: 6,
+  },
+  mFilterClearBtnText: {
+    fontSize: 12,
+    color: '#dc2626',
+    fontWeight: '700',
+  },
+  dhcpViewModeToggle: {
+    flexDirection: 'row',
+    backgroundColor: '#f1f5f9',
+    borderRadius: 8,
+    padding: 3,
+    gap: 3,
+  },
+  dhcpViewModeBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  dhcpViewModeBtnActive: {
+    backgroundColor: '#ffffff',
+    shadowColor: '#000',
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 1,
+  },
+  btnResetAll: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: '#fee2e2',
+    borderWidth: 1,
+    borderColor: '#fca5a5',
+  },
+  btnResetAllText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#dc2626',
+  },
+  btnSync: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#2563eb',
+    paddingHorizontal: 14,
+    height: 38,
+    borderRadius: 8,
+  },
+  btnSyncMobile: {
+    width: '100%',
+  },
+  btnSyncText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '700',
   },
 
   // Metrics

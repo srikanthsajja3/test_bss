@@ -1691,11 +1691,12 @@ export const OneBssApi = {
   getInventoryAssignablePartners: async () => get('/inventory/get_assignable_partners.php'),
 
   // Move ONUs to a partner; partnerId 0 / 'unassigned' = back to master stock
-  assignInventoryOnu: async (onuIds, partnerId, notes = '') =>
+  assignInventoryOnu: async (onuIds, partnerId, notes = '', extra = {}) =>
     post('/inventory/assign_onu.php', {
       onu_ids: Array.isArray(onuIds) ? onuIds : [onuIds],
       partner_id: partnerId === 0 || partnerId === '0' || partnerId === 'unassigned' ? null : partnerId,
       notes,
+      ...(extra || {}),
     }),
 
   addInventoryOnu: async (payload) => post('/inventory/add_onu.php', payload),
@@ -1707,6 +1708,15 @@ export const OneBssApi = {
   updateInventoryOnu: async (id, fields) => post(`/inventory/update_onu.php?id=${id}`, fields),
 
   deleteInventoryOnu: async (id) => post(`/inventory/delete_onu.php?id=${id}`, {}),
+
+  getInventoryStockRequests: async (status = '') =>
+    get(`/inventory/stock_requests.php${status ? `?status=${q(status)}` : ''}`),
+
+  createInventoryStockRequest: async (payload) =>
+    post('/inventory/stock_requests.php', { action: 'create', ...payload }),
+
+  updateInventoryStockRequest: async (id, status, adminNotes = '') =>
+    post('/inventory/stock_requests.php', { action: 'update_status', id, status, admin_notes: adminNotes }),
 
   // ------------------------------------------------------------------
   // DHCP Devices (super admin)
