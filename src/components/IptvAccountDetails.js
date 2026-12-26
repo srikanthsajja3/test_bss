@@ -101,7 +101,7 @@ const InfoRow = ({ label, value, children, copy }) => (
  *  onChangeBranch()  "Change" next to Branch (operator has 2+ IPTV branches)
  *  readOnly      admins: no recharge / rename
  */
-export const IptvAccountDetails = ({ customer, account, accountIndex, operatorName, onBack, onOpenRecharge, onCancelRecharge, onSync, onComboRecharge, onDeviceNameSaved, onChangeMobile = null, onChangeBranch = null, onRefresh = null, canChangeStb = false, stbPending = null, onStbReplaced = null, onRefreshAll = null, canRecharge = true, rechargeHere = false, readOnly = false, canRename = true, backLabel = 'Back to Accounts', topSlot = null, bottomSlot = null }) => {
+const IptvAccountDetailsBody = ({ customer, account, accountIndex, operatorName, onBack, onOpenRecharge, onCancelRecharge, onSync, onComboRecharge, onDeviceNameSaved, onChangeMobile = null, onChangeBranch = null, onRefresh = null, canChangeStb = false, stbPending = null, onStbReplaced = null, onRefreshAll = null, canRecharge = true, rechargeHere = false, readOnly = false, canRename = true, backLabel = 'Back to Accounts', topSlot = null, bottomSlot = null }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
   const [infoOpen, setInfoOpen] = useState(false);
@@ -117,7 +117,6 @@ export const IptvAccountDetails = ({ customer, account, accountIndex, operatorNa
   const [savedName, setSavedName] = useState(undefined); // shown at once; the reload confirms
 
   const [held, setHeld] = useState(false); // paid with no STB: the hold card says it instead
-  if (!customer || !account) return null;
 
   const normalised = normaliseIptvAccount(account, accountIndex);
   const rechargeType = defaultRechargeType(normalised);
@@ -556,3 +555,6 @@ const styles = StyleSheet.create({
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', alignItems: 'center', padding: 20 },
   infoModal: { width: '100%', maxWidth: 480, backgroundColor: '#ffffff', borderRadius: 12, padding: 16, boxShadow: '0 4px 12px rgba(0,0,0,0.15)' },
 });
+
+// nothing to show while the account is being reloaded (kept outside: the body uses hooks)
+export const IptvAccountDetails = (props) => (props.customer && props.account ? <IptvAccountDetailsBody {...props} /> : null);

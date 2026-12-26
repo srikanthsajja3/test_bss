@@ -119,6 +119,20 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
   const selectedSub = useMemo(() => selectedPlan?.subplans.find((sp) => sp.sub_plan_id === subPlanId) || null, [selectedPlan, subPlanId]);
   const isChange = selectedPlan && (String(selectedPlan.plan_id) !== String(account?.package_id) || String(selectedSub?.sub_plan_id) !== String(account?.subplan_id));
 
+  // bill cycle (bill_cycle.php?quote): an expired bill-cycle account runs to its cycle date and is
+  // charged the entire month or pro-rated - the server's amount and expiry are shown
+  const [bcQuote, setBcQuote] = useState(null);
+  useEffect(() => {
+    setBcQuote(null);
+    if (!visible || advance || !account?.internet_id || !selectedSub?.sub_plan_id) return undefined;
+    let live = true;
+    OneBssApi.getBillCycleQuote(account.internet_id, selectedSub.sub_plan_id).then((res) => {
+      if (live && res?.ok && res.data?.success && res.data.applies) setBcQuote(res.data);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [visible, advance, account?.internet_id, selectedSub?.sub_plan_id]);
+  const priceNow = bcQuote && bcQuote.amount !== null && bcQuote.amount !== undefined ? bcQuote.amount : (selectedSub ? selectedSub.mapped_price ?? selectedSub.base_price : null);
+
   const choosePlan = (p) => {
     if (submitting) return;
     setPlanId(p.plan_id);
@@ -135,7 +149,8 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
       description: booking ? null : 'The amount is debited from the wallet as soon as you continue.',
       lines: [['Account', account.username || `Internet #${account.internet_id}`], ['Plan', `${selectedPlan.plan_name} · ${selectedSub.sub_plan_name}`],
               ...(booking ? [['Starts', when]] : []),
-              ['Amount', money(selectedSub.mapped_price ?? selectedSub.base_price)]],
+              ...(bcQuote ? [['Bill cycle', bcQuote.note], ['New expiry', formatApiDate(bcQuote.end)]] : []),
+              ['Amount', money(priceNow)]],
       // a booking: said plainly, in English and Telugu - it can't be undone
       notes: null,
       altLabel: null,
@@ -251,8 +266,10 @@ export const InternetRechargeModal = ({ visible, inline = false, onClose, accoun
               <KV label={advance && !isChange ? 'Renewing' : 'New plan'} value={`${selectedPlan.plan_name} · ${selectedSub.sub_plan_name}`} bold />
               {booking ? <KV label="Starts" value={formatApiDate(account.expiration)} /> : null}
               <KV label="Validity" value={`${selectedSub.plan_validity} days`} />
-              <KV label="Price" value={money(selectedSub.mapped_price ?? selectedSub.base_price)} bold />
-              <NewExpiryRow value={expectedExpiry(advance ? account.expiration : null, selectedSub.plan_validity)} note={advance ? `After ${formatApiDate(account.expiration)}` : 'Starts today'} />
+              {bcQuote ? <KV label="Bill cycle" value={bcQuote.note} /> : null}
+              {bcQuote && bcQuote.mode === 'prorated' ? <KV label="Full price" value={money(bcQuote.full_price)} /> : null}
+              <KV label={bcQuote ? 'To pay now' : 'Price'} value={money(priceNow)} bold />
+              <NewExpiryRow value={bcQuote ? bcQuote.end : expectedExpiry(advance ? account.expiration : null, selectedSub.plan_validity)} note={bcQuote ? 'Bill cycle date' : advance ? `After ${formatApiDate(account.expiration)}` : 'Starts today'} />
 
             </View>
           ) : null}

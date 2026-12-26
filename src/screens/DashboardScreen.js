@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, ActivityIndicator, TouchableOpacity, useWindowDimensions, TextInput } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, ActivityIndicator, TouchableOpacity, useWindowDimensions, TextInput, Platform } from 'react-native';
 import { Feather, MaterialIcons } from '@expo/vector-icons';
 import { COLORS, GLASS_CARD_INTERACTIVE } from '../constants/theme';
 import { OneBssApi, setApiConfig } from '../services/oneBssApi';
@@ -198,7 +198,7 @@ export const DashboardScreen = ({ user, onNavigateToCustomers, onNavigateToPartn
           style={[styles.bgSyncBar, { backgroundColor: '#fef2f2', borderColor: '#fecaca' }]}
           onPress={() => {
             try {
-              if (Platform.OS === 'web' && typeof window !== 'undefined') window.location.hash = 'payu_payments?view=sync';
+              if (Platform.OS === 'web' && typeof window !== 'undefined') window.location.hash = 'pay_sync';
             } catch (e) {}
           }}
         >

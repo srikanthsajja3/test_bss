@@ -8,6 +8,7 @@ import { Feather } from '@expo/vector-icons';
 import { toast } from '../toast/toast';
 import { OneBssApi } from '../../services/oneBssApi';
 import { SafeSelect } from '../SafeSelect';
+import { BillCycleForm } from './BillCycleTile';
 
 const EMPTY = {
   company_name: '', first_name: '', last_name: '', username: '', code: '',
@@ -30,6 +31,8 @@ export const AddOperatorPage = ({ onClose, onCreated, initialParentId = null }) 
   const [err, setErr] = useState({ field: '', message: '' });
   // RADIUS ids already created by an earlier attempt (a retry must not create them again)
   const [done, setDone] = useState({ radius_partner_id: 0, radius_branch_id: 0 });
+  // bill cycle of the new operator (bill_cycle_lib.php; the same is set on RADIUS by the client)
+  const [bc, setBc] = useState({ enabled: false, days: [], mode: 'entire' });
 
   useEffect(() => {
     if (!visible) return;
@@ -72,9 +75,11 @@ export const AddOperatorPage = ({ onClose, onCreated, initialParentId = null }) 
     }
     if (String(f.mobile).replace(/\D/g, '').length < 10) { setErr({ field: 'mobile', message: 'Enter a 10-digit mobile number' }); return; }
     if (!roleId) { setErr({ field: 'role_id', message: 'Choose the RADIUS role' }); return; }
+    if (bc.enabled && !bc.days.length) { setErr({ field: '', message: 'Bill cycle: choose at least one date, or turn it off' }); return; }
     setBusy(true);
     const res = await OneBssApi.createOperator({
       ...f, parent_id: Number(parentId), role_id: Number(roleId),
+      ...(bc.enabled ? { bill_cycle: bc } : {}),
       ...(done.radius_partner_id ? { radius_partner_id: done.radius_partner_id } : {}),
       ...(done.radius_branch_id ? { radius_branch_id: done.radius_branch_id } : {}),
     });
@@ -191,6 +196,9 @@ export const AddOperatorPage = ({ onClose, onCreated, initialParentId = null }) 
                   </View>
                   <Text style={s.hint}>Tell this to the operator. They can change it from the menu after the first login.</Text>
                 </View>
+              </View>
+              <View style={{ marginTop: 16, padding: 14, borderRadius: 12, borderWidth: 1, borderColor: '#dbeafe', backgroundColor: '#f8fbff' }}>
+                <BillCycleForm value={bc} onChange={setBc} />
               </View>
               {err.message && !err.field ? <Text style={[s.banner, s.bannerErr, { marginTop: 10 }]}>{err.message}</Text> : null}
             </ScrollView>

@@ -16,11 +16,14 @@ import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
 import { OneBssApi, setApiConfig } from '../services/oneBssApi';
 import { GsrApi } from '../services/gsrApi';
+import { saveCustomerSession } from '../services/customerApi';
 import { toast } from '../components/toast/toast';
 import ShapeGrid from '../components/login/ShapeGrid';
 import { AttendanceCameraCapture } from '../components/attendance/AttendanceCameraModal';
 
-export const LoginScreen = ({ onLoginSuccess }) => {
+// One login page for everybody: partners, staff and customers. The server says who it is (login.php);
+// a customer gets the customer page (onCustomerLogin).
+export const LoginScreen = ({ onLoginSuccess, onCustomerLogin = null }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
 
@@ -142,6 +145,12 @@ export const LoginScreen = ({ onLoginSuccess }) => {
       // Role and partner come ONLY from the server-issued token. If they are missing
       // we refuse the login instead of guessing (an old fallback made such users Super Admin).
       const role = String(decoded?.role || '').toLowerCase().replace(/[\s_-]+/g, '');
+      if (role === 'customer' && onCustomerLogin) {
+        saveCustomerSession({ token, customer: data.customer });
+        setPassword('');
+        onCustomerLogin();
+        return;
+      }
       const partnerId = decoded?.partner_id || null;
       if (!['superadmin', 'admin', 'operator'].includes(role) || (role !== 'superadmin' && !partnerId)) {
         toast.error('Your account has no valid role assigned. Contact the administrator.');
@@ -296,7 +305,7 @@ export const LoginScreen = ({ onLoginSuccess }) => {
           <MaterialCommunityIcons name="shield-check" size={30} color={COLORS.primary} />
         </View>
         <Text style={styles.cardTitle}>OneBSS Platform</Text>
-        <Text style={styles.cardSubtitle}>Log in to your business operation panel</Text>
+        <Text style={styles.cardSubtitle}>Sign in to your account</Text>
       </View>
 
       {errorMsg ? (
@@ -307,7 +316,7 @@ export const LoginScreen = ({ onLoginSuccess }) => {
       ) : null}
 
       <View style={styles.formGroup}>
-        <Text style={styles.fieldLabel}>USERNAME</Text>
+        <Text style={styles.fieldLabel}>USERNAME OR MOBILE NUMBER</Text>
         <View style={[styles.inputWrapper, focus === 'u' && styles.inputFocus]}>
           <Feather name="user" size={15} color={focus === 'u' ? COLORS.primary : COLORS.textDim} />
           <TextInput
@@ -316,7 +325,7 @@ export const LoginScreen = ({ onLoginSuccess }) => {
             onChangeText={setUsername}
             onFocus={() => setFocus('u')}
             onBlur={() => setFocus('')}
-            placeholder="Enter username"
+            placeholder="Enter username or mobile number"
             placeholderTextColor={COLORS.textDim}
             autoCapitalize="none"
             autoComplete="username"

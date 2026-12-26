@@ -101,6 +101,13 @@ export const MobileChangeModal = ({ customer, kind: kindProp = null, initialInte
     ...(d.iptv || []).filter((g) => !tv.includes(g.key)).map((g) => g.label),
     ...(d.ott || []).map((o) => o.label),
   ] : [];
+  // other internet accounts stay on the old number: two numbers = two customers
+  const leftInternet = !d || kind === 'iptv' ? [] : (d.internet || []).filter((a) => (kind === 'combo' ? !(pickedCombo?.internet_ids || []).includes(a.id) : !net.includes(a.id)));
+  const newNo = valid ? mobile : 'The new number';
+  const leftText = !leftBehind.length ? ''
+    : leftInternet.length ? `${newNo} will be a separate customer with the accounts ticked here (their IPTV / OTT, combo and recharges go along). ${leftBehind.join(', ')} stay with the customer on ${d?.current_mobile}.`
+      : kind === 'iptv' && (d?.internet || []).length ? `Only the IPTV number changes. The customer stays on ${d?.current_mobile} (its internet number).`
+        : `${leftBehind.join(', ')} keep their number at the provider and stay with this customer.`;
   // accounts on a running combo are not listed (they change after the combo expires)
   // (an internet account whose combo IPTV has no STB is listed: it changes alone)
   const items = (kind === 'iptv' ? (d?.iptv || []) : (d?.internet || [])).filter((a) => !a.on_combo || a.iptv_kept);
@@ -188,7 +195,7 @@ export const MobileChangeModal = ({ customer, kind: kindProp = null, initialInte
           {pickedCombo ? (
             <Note tone="warn" text={`This is a combo: the number will change in both IPTV and Internet.${pickedCombo.iptv_stbs > 1 ? ` All ${pickedCombo.iptv_stbs} STBs of this IPTV customer get the new number.` : ''}`} />
           ) : null}
-          {pickedCombo && leftBehind.length ? <Note tone="info" text={`${leftBehind.join(', ')} keep ${d.current_mobile} at their provider and stay with this customer.`} /> : null}
+          {pickedCombo && leftBehind.length ? <Note tone="info" text={leftText} /> : null}
         </View>
       ) : step === 'form' ? (
         <View style={{ gap: 12 }}>
@@ -223,7 +230,7 @@ export const MobileChangeModal = ({ customer, kind: kindProp = null, initialInte
             </View>
           </View>
           {blockers.length ? blockers.map((b) => <Note key={b} tone="error" text={b} />)
-            : picked && leftBehind.length && allCount > 1 ? <Note tone="info" text={`${leftBehind.join(', ')} keep ${d.current_mobile} at their provider and stay with this customer (combos stay paired).`} />
+            : picked && leftBehind.length && allCount > 1 ? <Note tone="info" text={leftText} />
             : picked ? <Note tone="info" text={`The new number is saved in ${kind === 'iptv' ? 'IPTV' : 'RADIUS'} first, then in OneBSS.`} /> : null}
         </View>
       ) : (
@@ -237,7 +244,7 @@ export const MobileChangeModal = ({ customer, kind: kindProp = null, initialInte
             <Text key={a.label} style={{ fontSize: 13, color: '#0f172a' }}>• {a.label}</Text>
           ))}
           {kind === 'combo' ? <Note tone="warn" text="The number changes in both IPTV and Internet." /> : null}
-          {leftBehind.length ? <Text style={{ fontSize: 12.5, color: '#92400e' }}>Keep {d.current_mobile} (same customer): {leftBehind.join(', ')}</Text> : null}
+          {leftText ? <Note tone={leftInternet.length ? 'warn' : 'info'} text={leftText} /> : null}
         </View>
       )}
     </ModalShell>

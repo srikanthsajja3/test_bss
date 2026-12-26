@@ -50,6 +50,7 @@ import { toast } from '../components/toast/toast';
 import { groupCombos, comboDurationLabel } from '../components/combo/comboGroups';
 import { TagPills, planTags } from '../components/internet/shared';
 import { confirmDialog } from '../components/confirm/confirmDialog';
+import { BcToggle } from '../components/partners/BillCycleTile';
 
 // Aadhaar shown in groups of four ("1234 5678 9012"); only the 12 digits are kept
 const fmtAadhaar = (d) => String(d || '').replace(/(\d{4})(?=\d)/g, '$1 ');
@@ -837,6 +838,28 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
   }, [operatorId, applyToken]);
   const needsBranch = branches.length > 1;
 
+  // Bill cycle (bill_cycle.php): offered only when the operator has it on, with the operator's dates
+  const [opBillCycle, setOpBillCycle] = useState(null); // { enabled, days, mode }
+  const [billCycleOn, setBillCycleOn] = useState(false);
+  const [billCycleDay, setBillCycleDay] = useState('');
+  useEffect(() => {
+    setOpBillCycle(null); setBillCycleOn(false); setBillCycleDay('');
+    if (!operatorId) return undefined;
+    let alive = true;
+    (async () => {
+      applyToken();
+      try {
+        const res = await OneBssApi.getBillCycle(operatorId);
+        if (!alive || !res?.ok || !res.data?.success || !res.data.enabled) return;
+        setOpBillCycle(res.data);
+        setBillCycleOn(true); // on by default for a bill-cycle operator
+        if ((res.data.days || []).length === 1) setBillCycleDay(String(res.data.days[0]));
+      } catch (e) { /* older server: no bill cycle */ }
+    })();
+    return () => { alive = false; };
+  }, [operatorId, applyToken]);
+  const ordinal = (d) => { const n = Number(d); const t = n % 100 >= 11 && n % 100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'); return `${n}${t}`; };
+
   const selectPackage = (id) => {
     setSelectedPackageId(String(id));
     setSelectedSubPlanId('');
@@ -1399,6 +1422,7 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
     }
     if (!effectiveInstallation.trim()) { toast.error('Installation address is required'); return false; }
     if (needsBranch && !selectedBranchId) { toast.error('Please choose the branch for this customer'); return false; }
+    if (opBillCycle && billCycleOn && !billCycleDay) { toast.error('Please choose the bill cycle date'); return false; }
     if (!selectedPackage) { toast.error('Please select a package'); return false; }
     if (!selectedSubPlanId) { toast.error('Please select a sub-plan'); return false; }
     if (!comboReady) { toast.error('Finish the combo setup (plan, IPTV / OTT) first'); return false; }
@@ -1449,6 +1473,7 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
       package_id: selectedPackage.id,
       sub_plan_id: selectedSubPlanId,
       ...(selectedBranchId ? { branch_id: selectedBranchId } : {}),
+      ...(opBillCycle && billCycleOn && billCycleDay ? { enable_bill_cycle: 1, bill_cycle: Number(billCycleDay) } : {}),
       username: username.trim(),
       password,
       mobile,
@@ -1548,6 +1573,32 @@ const AddCustomerScreenInner = ({ user, operatorId: operatorIdProp, mode = 'new'
             emptyText="No branches"
             disabled={locked}
           />
+        </>
+      ) : null}
+      {opBillCycle ? field(
+        <>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <View style={{ flex: 1 }}>
+              <Label>BILL CYCLE</Label>
+              <Text style={styles.hint}>{billCycleOn ? 'On for this internet account' : 'Off - renews from its own expiry'}</Text>
+            </View>
+            <BcToggle value={billCycleOn} onChange={setBillCycleOn} disabled={locked} color={COLORS.primary} />
+          </View>
+          {billCycleOn ? (
+            <View style={{ marginTop: 8 }}>
+              <Dropdown
+                items={(opBillCycle.days || []).map((d) => ({ id: String(d), label: `${ordinal(d)} of every month` }))}
+                selected={billCycleDay}
+                onSelect={(id) => setBillCycleDay(String(id))}
+                placeholder="-- Select bill cycle date --"
+                emptyText="No dates set for this operator"
+                disabled={locked}
+              />
+              <Text style={styles.hint}>
+                {'Renews on this date every month.'}
+              </Text>
+            </View>
+          ) : null}
         </>
       ) : null}
       {combos.length > 0 && !isIptvMode ? field(

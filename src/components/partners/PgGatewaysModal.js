@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { toast } from '../toast/toast';
 import { OneBssApi } from '../../services/oneBssApi';
 import { ModalShell, Btn, Note } from '../internet/shared';
+import { OperatorSplitModal } from './EasebuzzSplit';
 
 /**
  * Partner page › Payment Gateways (pg/pg_accounts.php): which GATEWAY ACCOUNT this operator uses
@@ -19,7 +20,7 @@ const KIND = {
   OTT: { label: 'OTT wallet', sub: 'Pays OTT recharges', icon: 'play-circle', fg: '#0891b2' },
   customer: { label: 'Customer online recharge', sub: 'Customers of this operator pay with this account from their login', icon: 'smartphone', fg: '#0f766e' },
 };
-const GW_FG = { payu: '#16a34a', razorpay: '#2563eb', hdfc: '#b91c1c' };
+const GW_FG = { payu: '#16a34a', razorpay: '#2563eb', hdfc: '#b91c1c', easebuzz: '#7c3aed' };
 
 /** Tile hint on the partner page. */
 export const pgGatewaysHint = (p) => (p?.wallet_mode === 'split' ? 'Gateway account per wallet' : 'Gateway account for top-up');
@@ -30,6 +31,9 @@ export const PgGatewaysModal = ({ visible, partner, onClose, readOnly = false, s
   const [pick, setPick] = useState({});
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [split, setSplit] = useState(null); // Easebuzz split of this operator { account, operator, after }
+  const { width } = useWindowDimensions();
+  const cols = width >= 640 ? 3 : width >= 420 ? 2 : 1; // gateway boxes: equal width
 
   useEffect(() => {
     if (!visible || !pid) return;
@@ -58,7 +62,14 @@ export const PgGatewaysModal = ({ visible, partner, onClose, readOnly = false, s
     }
     setSaving(false);
     toast.success(`Payment gateways saved for ${partner?.partner_name || 'the operator'}`);
+    // a wallet top-up newly on an Easebuzz account: ask which split accounts and what % now
+    const eb = changed.filter((pp) => pp.startsWith('topup_')).map((pp) => accounts.find((a) => a.id === Number(pick[pp] || 0))).find((a) => a && a.gateway === 'easebuzz');
+    if (eb && !readOnly) { setSplit({ account: eb, operator: { partner_id: pid, partner_name: partner?.partner_name }, after: true }); return; }
     onClose();
+  };
+  const ebFor = (pp) => {
+    const a = pp.startsWith('topup_') ? accounts.find((x) => x.id === Number(pick[pp] || 0)) : null;
+    return a && a.gateway === 'easebuzz' && Number(op?.assigned?.[pp] || 0) === a.id ? a : null;
   };
 
   const section = (pp) => {
@@ -78,7 +89,7 @@ export const PgGatewaysModal = ({ visible, partner, onClose, readOnly = false, s
             const on = cur === a.id;
             return (
               <TouchableOpacity key={a.id} disabled={readOnly} onPress={() => setPick((o) => ({ ...o, [pp]: on ? 0 : a.id }))}
-                style={[s.gw, on && { borderColor: info.fg, backgroundColor: `${info.fg}0d` }]}>
+                style={[s.gw, { width: cols === 3 ? '32%' : cols === 2 ? '48.8%' : '100%' }, on && { borderColor: info.fg, backgroundColor: `${info.fg}0d` }]}>
                 <Feather name={on ? 'check-circle' : 'circle'} size={17} color={on ? info.fg : '#94a3b8'} />
                 <View style={{ flexShrink: 1 }}>
                   <Text style={s.gwName} numberOfLines={1}>{a.name}</Text>
@@ -89,6 +100,12 @@ export const PgGatewaysModal = ({ visible, partner, onClose, readOnly = false, s
           })}
         </View>
         {!cur ? <Text style={s.none}>No gateway — {pp === 'customer' ? 'customers can\'t pay online' : 'no online top-up for this wallet'}</Text> : null}
+        {ebFor(pp) ? (
+          <TouchableOpacity style={s.splitBtn} onPress={() => setSplit({ account: ebFor(pp), operator: { partner_id: pid, partner_name: partner?.partner_name } })}>
+            <Feather name="git-branch" size={13} color="#7c3aed" />
+            <Text style={s.splitBtnText}>{readOnly ? 'View Easebuzz split' : 'Easebuzz split — accounts & %'}</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
     );
   };
@@ -120,6 +137,7 @@ export const PgGatewaysModal = ({ visible, partner, onClose, readOnly = false, s
           ) : null}
         </View>
       ) : null}
+      <OperatorSplitModal target={split} canEdit={!readOnly} onClose={() => { const after = split?.after; setSplit(null); if (after) onClose(); }} />
     </ModalShell>
   );
 };
@@ -131,7 +149,9 @@ const s = StyleSheet.create({
   title: { fontSize: 14, fontWeight: '800', color: '#0f172a' },
   sub: { fontSize: 11.5, color: '#64748b', marginTop: 1 },
   gwRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  gw: { flexGrow: 1, minWidth: 150, flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#f8fafc' },
+  splitBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingHorizontal: 10, height: 30, borderRadius: 8, borderWidth: 1, borderColor: '#ddd6fe', backgroundColor: '#f5f3ff' },
+  splitBtnText: { fontSize: 12, fontWeight: '700', color: '#7c3aed' },
+  gw: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#f8fafc' },
   gwName: { fontSize: 13, fontWeight: '700', color: '#0f172a' },
   gwSub: { fontSize: 11, color: '#64748b', marginTop: 1, fontWeight: '700' },
   none: { fontSize: 11.5, color: '#b45309' },

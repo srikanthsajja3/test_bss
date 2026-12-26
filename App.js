@@ -31,6 +31,8 @@ import { BackupsScreen } from './src/screens/BackupsScreen';
 import { UpdatesScreen } from './src/screens/UpdatesScreen';
 import { LoginDomainsScreen } from './src/screens/LoginDomainsScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
+import { CustomerPortalScreen } from './src/screens/CustomerPortalScreen';
+import { getCustomerSession, onCustomerSessionChange } from './src/services/customerApi';
 import { StaffScreen } from './src/screens/StaffScreen';
 import { AttendanceScreen } from './src/screens/AttendanceScreen';
 import { ActivityLogScreen } from './src/screens/ActivityLogScreen';
@@ -105,21 +107,57 @@ const VALID_TABS = [
   'dashboard', 'partners', 'customers', 'iptv_customers', 'ott_customers', 'combo_customers',
   'inventory', 'inventory_devices', 'inventory_inward',
   'inventory_catalog', 'dhcp_devices', 'iptv_renewals', 'internet_renewals', 'operator_usage', 'payu_payments',
+  'pay_razorpay', 'pay_payu', 'pay_hdfc', 'pay_easebuzz', 'pay_sync',
   'wallet', 'nas', 'ip_pools', 'nms', 'auth_logs', 'complaints', 'leads',
   'backups', 'login_domains', 'staff', 'attendance', 'activity', 'plan_margins',
   'packages_internet', 'packages_iptv', 'packages_ott', 'packages_combo', 'payment_gateways',
   'transactions', 'txn_margins', 'txn_all', 'txn_statement', 'updates', 'customer_wallet', 'iptv_settings',
 ];
 
+// The customer's side of the app, for a logged-in customer: #customer, #cpay=... (back from the payment
+// page), or a browser no partner uses. Everybody logs in on the same page (LoginScreen).
+const customerHash = () => {
+  try { return /^#(customer(?=$|[?&/])|cpay=)/.test(String(window.location.hash || '')); } catch (e) { return false; }
+};
+const startsAsCustomer = () => {
+  if (customerHash()) return !!getCustomerSession();
+  try { return !localStorage.getItem('onebss_user') && !String(window.location.hash || '').replace(/^#/, '') && !!getCustomerSession(); } catch (e) { return false; }
+};
+
 export default function App() {
+  const [customer, setCustomer] = useState(startsAsCustomer);
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || !window.addEventListener) return undefined;
+    const onHash = () => { if (customerHash() && getCustomerSession()) setCustomer(true); };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  const openCustomer = (on) => {
+    // (#cpay=... stays: the payment result is shown after logging in again)
+    try { if (!/^#cpay=/.test(window.location.hash)) window.history.replaceState(null, '', on ? '#customer' : window.location.pathname + window.location.search); } catch (e) {}
+    setCustomer(on);
+  };
   return (
     <ErrorBoundary>
-      <MainApp />
+      {customer ? <CustomerApp onLeave={() => openCustomer(false)} /> : <MainApp onCustomerLogin={() => openCustomer(true)} />}
     </ErrorBoundary>
   );
 }
 
-function MainApp() {
+function CustomerApp({ onLeave }) {
+  const [session, setSession] = useState(getCustomerSession);
+  React.useEffect(() => onCustomerSessionChange((s) => setSession(s)), []);
+  React.useEffect(() => { if (!session) onLeave(); }, [session]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <SafeAreaView style={styles.container}>
+      <StatusBar barStyle="light-content" backgroundColor="#0f172a" />
+      {session ? <CustomerPortalScreen /> : null}
+      <ToastHost />
+    </SafeAreaView>
+  );
+}
+
+function MainApp({ onCustomerLogin }) {
   const { width } = useWindowDimensions();
   const isDesktop = width >= 768;
 
@@ -202,10 +240,12 @@ function MainApp() {
       if (mPayu) return { txnid: mPayu[1], gateway: 'payu' };
       const mHdfc = window.location.hash.match(/^#hdfc=([A-Za-z0-9_-]{6,50})/);
       if (mHdfc) return { txnid: mHdfc[1], gateway: 'hdfc' };
+      const mEb = window.location.hash.match(/^#easebuzz=([A-Za-z0-9_-]{6,50})/);
+      if (mEb) return { txnid: mEb[1], gateway: 'easebuzz' };
       if (/^#wallet/.test(window.location.hash)) {
         // the most recent unfinished payment of the last 30 minutes, whichever gateway
         let best = null;
-        [['razorpay', 'onebss_pending_razorpay_txn'], ['payu', 'onebss_pending_payu_txn'], ['hdfc', 'onebss_pending_hdfc_txn']].forEach(([gateway, key]) => {
+        [['razorpay', 'onebss_pending_razorpay_txn'], ['payu', 'onebss_pending_payu_txn'], ['hdfc', 'onebss_pending_hdfc_txn'], ['easebuzz', 'onebss_pending_easebuzz_txn']].forEach(([gateway, key]) => {
           try {
             const raw = localStorage.getItem(key);
             const p = raw ? JSON.parse(raw) : null;
@@ -519,6 +559,7 @@ function MainApp() {
             handleSetUser(userData);
             setActiveTab(firstAllowedTab(userData) || 'dashboard');
           }}
+          onCustomerLogin={onCustomerLogin}
         />
         <ToastHost />
       </SafeAreaView>
@@ -679,11 +720,17 @@ function MainApp() {
           </View>
         );
       case 'payu_payments':
+      case 'pay_razorpay':
+      case 'pay_payu':
+      case 'pay_hdfc':
+      case 'pay_easebuzz':
+      case 'pay_sync':
         // super admin only
         if (String(user?.role || '').toLowerCase().replace(/[\s_-]/g, '') !== 'superadmin') {
           return <DashboardScreen user={user} refreshSignal={globalRefreshKey} dataSignal={dataVersion} onNavigateToCustomers={handleNavigateToCustomers} onNavigateToPartners={handleNavigateToPartners} />;
         }
-        return <PayuPaymentsScreen refreshSignal={globalRefreshKey} user={user} />;
+        // the sidebar's sub-pages open one gateway (Online Payments › Razorpay / PayU / HDFC / Easebuzz / Partner Wallet Sync)
+        return <PayuPaymentsScreen refreshSignal={globalRefreshKey} user={user} view={activeTab.startsWith('pay_') ? activeTab.slice(4) : null} />;
       case 'wallet':
         // operator's own wallet: add money (PayU) + transactions
         if (String(user?.role || '').toLowerCase() !== 'operator') {
@@ -762,7 +809,14 @@ function MainApp() {
       case 'iptv_renewals':
         return { title: 'IPTV Auto-Renewals' };
       case 'payu_payments':
-        return { title: 'Online Payments', subtitle: 'Operator wallet top-ups (Razorpay, PayU, HDFC) and gateway settings' };
+        return { title: 'Online Payments', subtitle: 'Operator wallet top-ups (Razorpay, PayU, HDFC, Easebuzz) and gateway settings' };
+      case 'pay_razorpay':
+      case 'pay_payu':
+      case 'pay_hdfc':
+      case 'pay_easebuzz':
+        return { title: `Online Payments · ${{ pay_razorpay: 'Razorpay', pay_payu: 'PayU', pay_hdfc: 'HDFC', pay_easebuzz: 'Easebuzz' }[activeTab]}`, subtitle: 'Operator wallet top-ups' };
+      case 'pay_sync':
+        return { title: 'Online Payments · Partner Wallet Sync', subtitle: 'Money sent to the provider wallets (Internet / IPTV) after a top-up' };
       case 'nas':
         return { title: 'NAS' };
       case 'ip_pools':

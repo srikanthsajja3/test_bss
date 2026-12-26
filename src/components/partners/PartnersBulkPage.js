@@ -138,7 +138,7 @@ const RunActivity = ({ type, st, busy, onAct, scopeLabel, compact }) => {
         <View>
           <View style={s.rowBetween}>
             <Text style={s.big}>{st.running ? 'Running' : st.stopped ? 'Stopped' : st.interrupted ? 'Interrupted' : 'Last run'} · {finished}/{total} operators</Text>
-            <Text style={s.small}>{st.running ? `started ${st.started_at || ''}` : st.finished_at ? `finished ${st.finished_at}` : ''}{st.started_by ? ` · by ${st.started_by}` : ''}</Text>
+            <Text style={s.small}>{st.running ? `started ${st.started_at || ''}` : st.finished_at ? `finished ${st.finished_at}` : ''}</Text>
           </View>
           <View style={s.bar}><View style={[s.barFill, { width: `${pct}%`, backgroundColor: meta.color }]} /></View>
           <View style={s.chips}>
@@ -212,7 +212,7 @@ const ChannelRun = ({ ch }) => {
       <Text style={[s.small, { marginTop: 6 }]}>
         {ch.packs_synced || 0} pack(s) read · {ch.channels || 0} channel(s){ch.packs_failed ? ` · ${ch.packs_failed} failed (see iptv_plan_sync.log)` : ''}
         {ch.error ? ` · ${ch.error}` : ''}
-        {` · started ${when(ch.started)}${ch.by ? ` by ${ch.by}` : ''}${ch.finished ? ` · finished ${when(ch.finished)}` : ''}`}
+        {` · started ${when(ch.started)}${ch.finished ? ` · finished ${when(ch.finished)}` : ''}`}
       </Text>
     </View>
   );

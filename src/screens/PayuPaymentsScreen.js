@@ -7,6 +7,7 @@ import { OneBssApi } from '../services/oneBssApi';
 import { parseApiDate, formatApiDate } from '../components/CustomerAccountsOverview';
 import { ProviderWalletSyncPanel } from '../components/ProviderWalletSyncPanel';
 import { can } from '../services/staffAccess';
+import { ColDateRange, dateRangeParams } from '../components/ColumnFilters';
 
 /**
  * Super admin › Online Payments: every operator wallet top-up made through Razorpay or PayU
@@ -15,6 +16,14 @@ import { can } from '../services/staffAccess';
  */
 const GREEN = '#059669';
 const BLUE = '#0284c7';
+const PURPLE = '#7c3aed';
+// gateway tab -> label / colour (the sidebar's Online Payments sub-pages open one: view prop)
+const GW = {
+  razorpay: { label: 'Razorpay', color: BLUE },
+  payu: { label: 'PayU', color: GREEN },
+  hdfc: { label: 'HDFC', color: '#1d4ed8' },
+  easebuzz: { label: 'Easebuzz', color: PURPLE },
+};
 
 const STATUS = {
   success: { label: 'CREDITED', fg: '#047857', bg: '#dcfce7', icon: 'check-circle' },
@@ -36,7 +45,7 @@ const FILTERS = [
 const fmt = (d) => (parseApiDate(d) ? formatApiDate(d) : '—');
 const money = (v) => `₹${Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
+export const PayuPaymentsScreen = ({ refreshSignal, user, view = null }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
   // staff: only the tabs their role allows (Staff & Roles › Online Payments: Razorpay, PayU, HDFC,
@@ -45,16 +54,23 @@ export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
     razorpay: !user || can(user, 'payments.razorpay', 'view'),
     payu: !user || can(user, 'payments.payu', 'view'),
     hdfc: !user || can(user, 'payments.hdfc', 'view'),
+    easebuzz: !user || can(user, 'payments.easebuzz', 'view'),
     sync: !user || can(user, 'partners.provider_sync', 'view'),
   };
   const canSync = allowed.sync;
   // 'razorpay' | 'payu' | 'hdfc' | 'sync' (provider wallet transfers; #payu_payments?view=sync opens it)
   const [gateway, setGateway] = useState(() => {
+    if (view && allowed[view]) return view;
     try {
       if (allowed.sync && typeof window !== 'undefined' && /[?&]view=sync/.test(window.location?.hash || '')) return 'sync';
     } catch (e) {}
-    return ['razorpay', 'payu', 'hdfc', 'sync'].find((g) => allowed[g]) || 'razorpay';
+    return ['razorpay', 'payu', 'hdfc', 'easebuzz', 'sync'].find((g) => allowed[g]) || 'razorpay';
   });
+  // the sidebar chose another sub-page
+  useEffect(() => {
+    if (view && allowed[view] && view !== gateway) { setGateway(view); setPage(1); setData(null); }
+  }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [range, setRange] = useState(null); // ColDateRange value: made on
   const canPay = gateway !== 'sync' && allowed[gateway];
   // re-check needs "edit" on that gateway
   const canEdit = !user || (gateway !== 'sync' && can(user, `payments.${gateway}`, 'edit'));
@@ -71,11 +87,15 @@ export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
   const load = useCallback(async () => {
     if (gateway === 'sync' || !canPay) return;
     setLoading(true);
+    const dr = dateRangeParams(range);
+    const args = { status: filter, q: query, page, limit: 50, from: dr.exp_from, to: dr.exp_to };
     const res = gateway === 'razorpay'
-      ? await OneBssApi.razorpayPayments({ status: filter, q: query, page, limit: 50 })
+      ? await OneBssApi.razorpayPayments(args)
       : gateway === 'hdfc'
-        ? await OneBssApi.hdfcPayments({ status: filter, q: query, page, limit: 50 })
-        : await OneBssApi.payuPayments({ status: filter, q: query, page, limit: 50 });
+        ? await OneBssApi.hdfcPayments(args)
+        : gateway === 'easebuzz'
+          ? await OneBssApi.easebuzzPayments(args)
+          : await OneBssApi.payuPayments(args);
     setLoading(false);
     if (!res.ok) {
       setError(res.data?.message || `Could not load (HTTP ${res.status}).`);
@@ -83,7 +103,7 @@ export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
     }
     setError('');
     setData(res.data);
-  }, [gateway, filter, query, page]);
+  }, [gateway, filter, query, page, range]);
 
   useEffect(() => {
     load();
@@ -108,11 +128,14 @@ export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
       ? await OneBssApi.razorpayRecheck(p.txnid)
       : gateway === 'hdfc'
         ? await OneBssApi.hdfcRecheck(p.txnid)
-        : await OneBssApi.payuRecheck(p.txnid);
+        : gateway === 'easebuzz'
+          ? await OneBssApi.easebuzzRecheck(p.txnid)
+          : await OneBssApi.payuRecheck(p.txnid);
     setBusy(null);
     if (!res.ok) {
       toast.error(res.data?.message || 'Recheck failed');
     } else {
+      if (gateway === 'easebuzz' && !res.data.payment) res.data.payment = res.data.order || {};
       const st = res.data.payment?.status;
       const label = (STATUS[st] || {}).label || st;
       if (res.data.payment?.note) toast.warn(res.data.payment.note);
@@ -130,12 +153,14 @@ export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
     { label: 'Failed today', value: sum.failed_today ?? 0, color: '#b91c1c', icon: 'x-circle', f: 'failed' },
   ];
   const pages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
-  const gwThemeColor = gateway === 'razorpay' ? BLUE : GREEN;
+  const gwThemeColor = (GW[gateway] || GW.payu).color;
+  const gwName = (GW[gateway] || GW.payu).label;
 
   return (
     <View style={{ flex: 1, backgroundColor: COLORS.bgPrimary }}>
       <ScrollView contentContainerStyle={{ padding: isMobile ? 12 : 24, gap: 14 }}>
-        {/* Gateway Switcher */}
+        {/* Gateway Switcher (none when opened from a sidebar sub-page) */}
+        {view ? null : (
         <View style={s.gwBar}>
           {allowed.razorpay ? (
           <TouchableOpacity
@@ -173,6 +198,18 @@ export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
             {gateway === 'hdfc' ? <View style={[s.gwDot, { backgroundColor: '#1d4ed8' }]} /> : null}
           </TouchableOpacity>
           ) : null}
+          {allowed.easebuzz ? (
+          <TouchableOpacity
+            style={[s.gwTab, gateway === 'easebuzz' && s.gwTabEbActive]}
+            onPress={() => { setGateway('easebuzz'); setPage(1); setData(null); }}
+          >
+            <Feather name="git-branch" size={16} color={gateway === 'easebuzz' ? PURPLE : '#64748b'} />
+            <Text style={[s.gwTabText, gateway === 'easebuzz' && { color: PURPLE, fontWeight: '800' }]}>
+              Easebuzz
+            </Text>
+            {gateway === 'easebuzz' ? <View style={[s.gwDot, { backgroundColor: PURPLE }]} /> : null}
+          </TouchableOpacity>
+          ) : null}
           {canSync ? (
           <TouchableOpacity
             style={[s.gwTab, gateway === 'sync' && s.gwTabSetActive]}
@@ -188,6 +225,7 @@ export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
           </TouchableOpacity>
           ) : null}
         </View>
+        )}
 
         {gateway === 'sync' ? (
           <ProviderWalletSyncPanel refreshSignal={refreshSignal} onCounts={(c) => setSyncOpen(c.open || 0)} />
@@ -218,7 +256,10 @@ export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
               </TouchableOpacity>
             ))}
           </ScrollView>
-          <View style={s.searchRow}>
+          <View style={[s.searchRow, isMobile && { flexWrap: 'wrap' }]}>
+            <View style={{ minWidth: 190 }}>
+              <ColDateRange value={range} onChange={(v) => { setRange(v); setPage(1); }} placeholder="Date" />
+            </View>
             <View style={[s.search, isMobile && { flex: 1, maxWidth: '100%', minWidth: 0 }]}>
               <Feather name="search" size={14} color="#94a3b8" />
               <TextInput
@@ -226,7 +267,7 @@ export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
                 value={search}
                 onChangeText={setSearch}
                 onSubmitEditing={() => { setQuery(search.trim()); setPage(1); }}
-                placeholder="Txn ID, bank ref, operator…"
+                placeholder="Txn ID, bank ref, operator, company…"
                 placeholderTextColor="#94a3b8"
               />
               {search ? <TouchableOpacity onPress={() => { setSearch(''); setQuery(''); setPage(1); }}><Feather name="x" size={14} color="#94a3b8" /></TouchableOpacity> : null}
@@ -242,13 +283,14 @@ export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
         ) : (
           <View style={s.card}>
             <ScrollView horizontal showsHorizontalScrollIndicator contentContainerStyle={{ minWidth: '100%', flexGrow: 1 }}>
-              <View style={{ minWidth: 1080, flexGrow: 1 }}>
+              <View style={{ minWidth: 1260, flexGrow: 1 }}>
                 <View style={[s.tr, s.thRow]}>
                   <Text style={[s.th, { width: 170 }]}>Date</Text>
+                  <Text style={[s.th, { width: 190 }]}>Company</Text>
                   <Text style={[s.th, { width: 170 }]}>Operator</Text>
                   <Text style={[s.th, { width: 110, textAlign: 'right', paddingRight: 16 }]}>Amount</Text>
                   <Text style={[s.th, { width: 150 }]}>Status</Text>
-                  <Text style={[s.th, { width: 200 }]}>Txn / {gateway === 'razorpay' ? 'Razorpay' : gateway === 'hdfc' ? 'HDFC' : 'PayU'}</Text>
+                  <Text style={[s.th, { width: 200 }]}>Txn / {gwName}</Text>
                   <Text style={[s.th, { flex: 1, minWidth: 200 }]}>Details</Text>
                   <Text style={[s.th, { width: 70, textAlign: 'right' }]}> </Text>
                 </View>
@@ -258,12 +300,18 @@ export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
                     ? (p.razorpay_payment_id ? `Rzp ${p.razorpay_payment_id}` : p.razorpay_order_id ? `Ord ${p.razorpay_order_id}` : null)
                     : gateway === 'hdfc'
                       ? (p.hdfc_order_id && p.hdfc_order_id !== p.txnid ? `HDFC ${p.hdfc_order_id}` : null)
-                      : (p.mihpayid && p.mihpayid !== 'Not Found' ? `PayU ${p.mihpayid}` : null);
+                      : gateway === 'easebuzz'
+                        ? (p.easebuzz_txn_id && p.easebuzz_txn_id !== p.bank_ref_num ? `Easebuzz ${p.easebuzz_txn_id}` : null)
+                        : (p.mihpayid && p.mihpayid !== 'Not Found' ? `PayU ${p.mihpayid}` : null);
                   return (
                     <View key={p.txnid} style={s.tr}>
                       <View style={{ width: 170, paddingRight: 8 }}>
                         <Text style={s.td}>{fmt(p.created_at)}</Text>
                         {p.credited_at ? <Text style={s.sub}>Credited {fmt(p.credited_at)}</Text> : null}
+                      </View>
+                      <View style={{ width: 190, paddingRight: 8 }}>
+                        <Text style={[s.td, { fontWeight: '700' }]} numberOfLines={1}>{p.company_name || '—'}</Text>
+                        {p.username ? <Text style={s.sub} numberOfLines={1}>{p.username}</Text> : null}
                       </View>
                       <View style={{ width: 170, paddingRight: 8 }}>
                         <Text style={[s.td, { fontWeight: '700' }]} numberOfLines={1}>{p.partner_name || 'Operator'}</Text>
@@ -284,13 +332,14 @@ export const PayuPaymentsScreen = ({ refreshSignal, user }) => {
                       </View>
                       <View style={{ flex: 1, minWidth: 200, paddingRight: 8 }}>
                         {p.error_message ? <Text style={[s.td, { fontSize: 12, color: p.status === 'review' ? '#9d174d' : '#b91c1c' }]} numberOfLines={3}>{p.error_message}</Text> : null}
-                        {p.status === 'success' ? <Text style={s.sub}>Ledger #{p.ledger_id ?? '—'} · balance after {money(p.balance_after)} · via {p.credited_via}</Text> : null}
+                        {p.status === 'success' ? <Text style={s.sub}>Ledger #{p.ledger_id ?? '—'}{p.balance_after !== undefined ? ` · balance after ${money(p.balance_after)}` : ''} · via {p.credited_via}</Text> : null}
+                        {p.split ? <Text style={[s.sub, { color: PURPLE }]} numberOfLines={2}>Split: {Object.entries(p.split).map(([l, a]) => `${l} ${money(a)}`).join(' · ')}</Text> : null}
                         {p.remark ? <Text style={s.sub} numberOfLines={1}>Remark: {p.remark}</Text> : null}
                         {p.status !== 'success' && !p.error_message ? <Text style={s.sub}>{p.checks ? `Checked ${p.checks}× · last ${fmt(p.last_checked_at)}` : 'Not checked yet'}</Text> : null}
                       </View>
                       <View style={{ width: 70, alignItems: 'flex-end' }}>
                         {p.status !== 'success' && canEdit ? (
-                          <TouchableOpacity style={[s.iconBtn, { borderColor: gateway === 'razorpay' ? '#bae6fd' : '#a7f3d0' }]} onPress={() => recheck(p)} disabled={busy === p.txnid} title={`Recheck with ${gateway === 'razorpay' ? 'Razorpay' : gateway === 'hdfc' ? 'HDFC' : 'PayU'}`} accessibilityLabel="Recheck">
+                          <TouchableOpacity style={[s.iconBtn, { borderColor: `${gwThemeColor}55` }]} onPress={() => recheck(p)} disabled={busy === p.txnid} title={`Recheck with ${gwName}`} accessibilityLabel="Recheck">
                             {busy === p.txnid ? <ActivityIndicator size="small" color={gwThemeColor} /> : <Feather name="refresh-cw" size={14} color={gwThemeColor} />}
                           </TouchableOpacity>
                         ) : null}
@@ -323,6 +372,7 @@ const s = StyleSheet.create({
   gwTabRzpActive: { backgroundColor: '#f0f9ff', borderWidth: 1, borderColor: '#bae6fd' },
   gwTabPayuActive: { backgroundColor: '#ecfdf5', borderWidth: 1, borderColor: '#a7f3d0' },
   gwTabHdfcActive: { backgroundColor: '#eff6ff', borderWidth: 1, borderColor: '#bfdbfe' },
+  gwTabEbActive: { backgroundColor: '#f5f3ff', borderWidth: 1, borderColor: '#ddd6fe' },
   gwTabSetActive: { backgroundColor: '#f1f5f9', borderWidth: 1, borderColor: '#cbd5e1' },
   gwTabText: { fontSize: 13.5, fontWeight: '600', color: '#64748b' },
   gwDot: { width: 6, height: 6, borderRadius: 3 },

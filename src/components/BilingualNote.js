@@ -76,14 +76,28 @@ export const ComboChangeNote = ({ style }) => (
 );
 
 /** One "IPTV – no STB yet" per customer: it is with another internet account. */
-export const NoStbNote = ({ withAccount, style }) => (
+export const NoStbNote = ({ withAccount, stb, other, style }) => (stb && other ? (
+  <BilingualNote
+    style={style}
+    tone="error"
+    en={`This customer already has STB ${stb} under another operator, so IPTV cannot be recharged without an STB here. Recharge that STB with its own operator, or ask the admin which operator it belongs to.`}
+    te={`ఈ కస్టమర్‌కు ఇప్పటికే వేరే ఆపరేటర్ దగ్గర STB ${stb} ఉంది, కాబట్టి ఇక్కడ STB లేకుండా IPTV రీఛార్జ్ చేయలేరు. ఆ STB ని దాని ఆపరేటర్ దగ్గరే రీఛార్జ్ చేయండి, లేదా అది ఏ ఆపరేటర్‌కు చెందిందో అడ్మిన్‌ను అడగండి.`}
+  />
+) : stb ? (
+  <BilingualNote
+    style={style}
+    tone="error"
+    en={`This customer already has STB ${stb}${withAccount ? ` with the internet account ${withAccount}` : ''}. IPTV cannot be recharged without an STB — add the new STB at IPTV first, press Refresh, then recharge.`}
+    te={`ఈ కస్టమర్‌కు ఇప్పటికే STB ${stb} ఉంది${withAccount ? ` (ఇంటర్నెట్ అకౌంట్ ${withAccount})` : ''}. STB లేకుండా IPTV రీఛార్జ్ చేయలేరు — ముందుగా కొత్త STB ని IPTV లో జోడించి, Refresh నొక్కి, ఆ తర్వాత రీఛార్జ్ చేయండి.`}
+  />
+) : (
   <BilingualNote
     style={style}
     tone="error"
     en={`No STB for a combo: this customer's "IPTV – no STB yet" is already with the internet account ${withAccount || 'another account'}. A customer can have only one IPTV waiting for its STB — add the STB first, then renew.`}
     te={`కాంబో కోసం STB లేదు: ఈ కస్టమర్ యొక్క "IPTV – STB ఇంకా లేదు" ఇప్పటికే ఇంటర్నెట్ అకౌంట్ ${withAccount || 'వేరే అకౌంట్'} తో ఉంది. ఒక కస్టమర్‌కు STB కోసం వేచి ఉన్న ఒకే ఒక IPTV ఉండవచ్చు — ముందుగా STB ని జోడించి, ఆ తర్వాత రీన్యూ చేయండి.`}
   />
-);
+));
 
 const s = StyleSheet.create({
   box: { marginTop: 10, padding: 10, borderRadius: 10, borderWidth: 1, gap: 6 },

@@ -6,6 +6,7 @@ import { COLORS } from '../constants/theme';
 import { OneBssApi } from '../services/oneBssApi';
 import { redirectToPayU, rememberPendingPayU, forgetPendingPayU, waitForPayUResult, payuErrorText } from '../services/payuService';
 import { redirectToHdfc, rememberPendingHdfc, forgetPendingHdfc, waitForHdfcResult, hdfcErrorText } from '../services/hdfcService';
+import { redirectToEasebuzz, rememberPendingEasebuzz, forgetPendingEasebuzz, waitForEasebuzzResult, easebuzzErrorText } from '../services/easebuzzService';
 import {
   openRazorpayCheckout,
   rememberPendingRazorpay,
@@ -40,6 +41,7 @@ const GW_META = {
   razorpay: { label: 'Razorpay', sub: 'UPI, Cards, Netbanking', icon: 'shield', color: BLUE, bg: '#f0f9ff' },
   payu: { label: 'PayU', sub: 'Hosted Checkout', icon: 'credit-card', color: GREEN, bg: '#ecfdf5' },
   hdfc: { label: 'HDFC SmartGateway', sub: 'Cards, UPI, Netbanking', icon: 'shield', color: '#1d4ed8', bg: '#eff6ff' },
+  easebuzz: { label: 'Easebuzz Payment Gateway', sub: 'UPI, Cards, Netbanking', icon: 'credit-card', color: '#7c3aed', bg: '#f5f3ff' },
 };
 
 const money = (v) => `₹${Number(v || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -61,6 +63,7 @@ const describe = (t) => {
   if (/^Razorpay top-up/i.test(remark)) return { title: 'Added via Razorpay', detail: remark.replace(/^Razorpay top-up\s*/i, '') };
   if (/^PayU top-up/i.test(remark)) return { title: 'Added via PayU', detail: remark.replace(/^PayU top-up\s*/i, '') };
   if (/^HDFC top-up/i.test(remark)) return { title: 'Added via HDFC', detail: remark.replace(/^HDFC top-up\s*/i, '') };
+  if (/^Easebuzz top-up/i.test(remark)) return { title: 'Added via Easebuzz', detail: remark.replace(/^Easebuzz top-up\s*/i, '') };
   if (t.recharge_id) return { title: remark || 'Recharge', detail: `Recharge #${t.recharge_id}` };
   if (t.txn_type === 'credit') return { title: remark || 'Money added', detail: t.created_by_username ? `By ${t.created_by_username}` : '' };
   return { title: remark || 'Deducted', detail: t.created_by_username ? `By ${t.created_by_username}` : '' };
@@ -136,6 +139,8 @@ export const WalletScreen = ({ user, refreshSignal, resumeTxnid = null, resumeGa
       res = await OneBssApi.razorpayPayments({ page, limit: PAGE_SIZE, q: query });
     } else if (onlineGateway === 'hdfc') {
       res = await OneBssApi.hdfcPayments({ page, limit: PAGE_SIZE, q: query });
+    } else if (onlineGateway === 'easebuzz') {
+      res = await OneBssApi.easebuzzPayments({ page, limit: PAGE_SIZE, q: query });
     } else {
       res = await OneBssApi.payuPayments({ page, limit: PAGE_SIZE, q: query });
     }
@@ -172,9 +177,12 @@ export const WalletScreen = ({ user, refreshSignal, resumeTxnid = null, resumeGa
   // ---- result of a payment we came back from ----
   const check = useCallback(async (txnid, explicitGw = null, payData = null) => {
     setResult({ phase: 'checking', txnid });
-    const gw = explicitGw || resumeGateway || (String(txnid).startsWith('OBH') ? 'hdfc' : String(txnid).includes('R') ? 'razorpay' : 'payu');
+    const gw = explicitGw || resumeGateway || (String(txnid).startsWith('OBE') ? 'easebuzz' : String(txnid).startsWith('OBH') ? 'hdfc' : String(txnid).includes('R') ? 'razorpay' : 'payu');
     let r;
-    if (gw === 'hdfc') {
+    if (gw === 'easebuzz') {
+      r = await waitForEasebuzzResult(txnid);
+      forgetPendingEasebuzz();
+    } else if (gw === 'hdfc') {
       r = await waitForHdfcResult(txnid);
       forgetPendingHdfc();
     } else if (gw === 'razorpay') {
@@ -217,13 +225,16 @@ export const WalletScreen = ({ user, refreshSignal, resumeTxnid = null, resumeGa
   }, [check, gateway]);
 
   const amt = Number(amount);
-  const amountValid = amount !== '' && !Number.isNaN(amt) && amt >= MIN_AMOUNT && amt <= MAX_AMOUNT;
+  // the smallest / largest top-up of the wallet's gateway account (set on Payment Gateways)
+  const minAmt = Number(targetWallet?.limits?.min) || MIN_AMOUNT;
+  const maxAmt = Number(targetWallet?.limits?.max) || MAX_AMOUNT;
+  const amountValid = amount !== '' && !Number.isNaN(amt) && amt >= minAmt && amt <= maxAmt;
   const amountHint = amount === '' || Number.isNaN(amt)
-    ? ''
-    : amt < MIN_AMOUNT
-      ? `Minimum ${whole(MIN_AMOUNT)}`
-      : amt > MAX_AMOUNT
-        ? `Maximum ${whole(MAX_AMOUNT)} per payment`
+    ? (targetWallet?.limits ? `${whole(minAmt)} to ${whole(maxAmt)} per payment` : '')
+    : amt < minAmt
+      ? `Minimum ${whole(minAmt)}`
+      : amt > maxAmt
+        ? `Maximum ${whole(maxAmt)} per payment`
         : `Balance after: ${balance === null ? '—' : money(balance + amt)}`;
 
   const pay = async () => {
@@ -237,6 +248,19 @@ export const WalletScreen = ({ user, refreshSignal, resumeTxnid = null, resumeGa
     setResult(null);
     setPaying(true);
     const amtToPay = Math.round(amt * 100) / 100;
+
+    if (gateway === 'easebuzz') {
+      const res = await OneBssApi.easebuzzInitiate(amtToPay, remark, walletType);
+      if (!res.ok || !res.data?.payment_url) {
+        setPaying(false);
+        setFormError(easebuzzErrorText(res, 'Could not start Easebuzz payment. Please try again.'));
+        return;
+      }
+      rememberPendingEasebuzz(res.data.txnid, res.data.amount);
+      lastTxn.current = res.data.txnid;
+      redirectToEasebuzz(res.data.payment_url);
+      return;
+    }
 
     if (gateway === 'hdfc') {
       const res = await OneBssApi.hdfcInitiate(amtToPay, remark, walletType);
@@ -303,10 +327,11 @@ export const WalletScreen = ({ user, refreshSignal, resumeTxnid = null, resumeGa
   // ---- result banner ----
   const banner = (() => {
     if (!result) return null;
-    const isHdfc = result.gateway === 'hdfc' || resumeGateway === 'hdfc' || (result.txnid && String(result.txnid).startsWith('OBH'));
-    const isRzp = result.gateway === 'razorpay' || resumeGateway === 'razorpay' || (result.txnid && String(result.txnid).includes('R'));
-    const gwName = isHdfc ? 'HDFC SmartGateway' : isRzp ? 'Razorpay' : 'PayU';
-    const bannerColor = isHdfc ? '#1d4ed8' : isRzp ? BLUE : GREEN;
+    const isEb = result.gateway === 'easebuzz' || resumeGateway === 'easebuzz' || (result.txnid && String(result.txnid).startsWith('OBE'));
+    const isHdfc = !isEb && (result.gateway === 'hdfc' || resumeGateway === 'hdfc' || (result.txnid && String(result.txnid).startsWith('OBH')));
+    const isRzp = !isEb && !isHdfc && (result.gateway === 'razorpay' || resumeGateway === 'razorpay' || (result.txnid && String(result.txnid).includes('R')));
+    const gwName = isEb ? 'Easebuzz' : isHdfc ? 'HDFC SmartGateway' : isRzp ? 'Razorpay' : 'PayU';
+    const bannerColor = isEb ? '#7c3aed' : isHdfc ? '#1d4ed8' : isRzp ? BLUE : GREEN;
     if (result.phase === 'checking') {
       return (
         <View style={[s.banner, { backgroundColor: '#f8fafc', borderColor: '#e2e8f0' }]}>
@@ -337,7 +362,7 @@ export const WalletScreen = ({ user, refreshSignal, resumeTxnid = null, resumeGa
         </View>
         <View style={s.bannerActions}>
           {waiting || notPaid ? (
-            <TouchableOpacity style={s.bannerBtn} onPress={() => check(result.txnid)}>
+            <TouchableOpacity style={s.bannerBtn} onPress={() => check(result.txnid, result.gateway)}>
               <Text style={s.bannerBtnText}>Check again</Text>
             </TouchableOpacity>
           ) : null}
@@ -533,7 +558,7 @@ export const WalletScreen = ({ user, refreshSignal, resumeTxnid = null, resumeGa
           </View>
 
           <View style={s.presets}>
-            {PRESETS.map((v) => {
+            {PRESETS.filter((v) => v >= minAmt && v <= maxAmt).map((v) => {
               const on = Number(amount) === v;
               return (
                 <TouchableOpacity key={v} style={[s.preset, on && { borderColor: btnBg, backgroundColor: gwInfo.bg }]} onPress={() => { setFormError(''); setAmount(String(v)); }} disabled={paying}>
@@ -606,9 +631,10 @@ export const WalletScreen = ({ user, refreshSignal, resumeTxnid = null, resumeGa
                   { id: 'razorpay', label: 'Razorpay' },
                   { id: 'payu', label: 'PayU' },
                   { id: 'hdfc', label: 'HDFC' },
+                  { id: 'easebuzz', label: 'Easebuzz' },
                 ].map((g) => (
                   <TouchableOpacity key={g.id} style={[s.segBtn, onlineGateway === g.id && s.segOn]} onPress={() => { setOnlineGateway(g.id); setPage(1); }}>
-                    <Text style={[s.segText, onlineGateway === g.id && { color: g.id === 'razorpay' ? BLUE : g.id === 'hdfc' ? '#1d4ed8' : GREEN }]}>{g.label}</Text>
+                    <Text style={[s.segText, onlineGateway === g.id && { color: g.id === 'razorpay' ? BLUE : g.id === 'hdfc' ? '#1d4ed8' : g.id === 'easebuzz' ? '#7c3aed' : GREEN }]}>{g.label}</Text>
                   </TouchableOpacity>
                 ))}
               </View>

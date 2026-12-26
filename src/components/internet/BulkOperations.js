@@ -51,12 +51,13 @@ const chunk = (arr, n) => {
 // ---------------------------------------------------------------------------------------------
 // Menu
 // ---------------------------------------------------------------------------------------------
-export const BulkOperationsMenu = ({ visible, count, canMigrate, canRenew = true, canChangePackage = false, renewSub = 'Current or a new package', onClose, onPick }) => {
+export const BulkOperationsMenu = ({ visible, count, canMigrate, canRenew = true, canChangePackage = false, canBillCycle = false, renewSub = 'Current or a new package', onClose, onPick }) => {
   const { width } = useWindowDimensions();
   const ops = [
     ...(canRenew ? [{ key: 'recharge', label: 'Renew', icon: 'refresh-cw', sub: renewSub }] : []),
     ...(canChangePackage ? [{ key: 'change_package', label: 'Change Package', icon: 'repeat', sub: 'Expiry stays, not charged' }] : []),
     ...(canMigrate ? [{ key: 'migrate', label: 'Update Partner & Branch', icon: 'shuffle', sub: 'Move to another operator' }] : []),
+    ...(canBillCycle ? [{ key: 'bill_cycle', label: 'Bill Cycle', icon: 'calendar', sub: 'Turn on / off, set the date' }] : []),
   ];
   const cols = width < 560 ? 1 : 2;
   return (
@@ -243,6 +244,130 @@ export const BulkMigrateModal = ({ visible, rows = [], onClose, onDone }) => {
 };
 
 // ---------------------------------------------------------------------------------------------
+// Bill Cycle (bulk) - per internet account: RADIUS Update Customer, one account at a time
+// (bill_cycle.php action customer). The dates offered are the ones every selected account's
+// operator has; accounts of an operator without bill cycle can only be turned off.
+// ---------------------------------------------------------------------------------------------
+const ord = (d) => { const n = Number(d); const t = n % 100 >= 11 && n % 100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'); return `${n}${t}`; };
+export const BulkBillCycleModal = ({ visible, rows = [], onClose, onDone }) => {
+  const [ops, setOps] = useState(null); // { partner_id: { enabled, days, mode } }
+  const [error, setError] = useState('');
+  const [on, setOn] = useState(true);
+  const [day, setDay] = useState(null);
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState(null);
+  const [results, setResults] = useState(null);
+  const opIds = useMemo(() => [...new Set(rows.map((r) => String(r.partner_id)).filter(Boolean))], [rows]);
+
+  useEffect(() => {
+    if (!visible) return;
+    setOps(null); setError(''); setOn(true); setDay(null); setProgress(null); setResults(null);
+    Promise.all(opIds.map((id) => OneBssApi.getBillCycle(id).then((r) => [id, r.ok && r.data?.success ? r.data : null])))
+      .then((pairs) => {
+        const m = Object.fromEntries(pairs);
+        if (pairs.some(([, v]) => !v)) setError('Could not load the bill cycle of every operator.');
+        setOps(m);
+      });
+  }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const enabledOps = ops ? opIds.filter((id) => ops[id]?.enabled) : [];
+  // dates every selected operator (with bill cycle on) has
+  const common = enabledOps.length ? enabledOps.map((id) => ops[id].days || []).reduce((a, b) => a.filter((d) => b.includes(d))) : [];
+  const target = on ? rows.filter((r) => ops?.[String(r.partner_id)]?.enabled) : rows;
+  const skipped = rows.length - target.length;
+  const canRun = !!ops && target.length > 0 && (!on || !!day) && !running;
+
+  const run = async () => {
+    if (!canRun) return;
+    const ok = await confirmDialog({
+      title: on ? 'Set the bill cycle?' : 'Turn the bill cycle off?',
+      description: 'Changed on RADIUS for each internet account, one by one.',
+      lines: [['Accounts', String(target.length)], ['Bill cycle', on ? `${ord(day)} of every month` : 'Off']],
+      confirmLabel: 'Yes, update',
+    });
+    if (!ok) return;
+    setRunning(true);
+    const out = (on ? rows.filter((r) => !ops?.[String(r.partner_id)]?.enabled) : []).map((r) => ({ internet_id: r.internet_id, username: r.username, ok: true, skipped: true, message: 'Its operator has no bill cycle - left as it is' }));
+    setResults([...out]);
+    let done = 0;
+    setProgress({ done, total: target.length });
+    for (const r of target) {
+      const res = await OneBssApi.setAccountBillCycle(r.internet_id, on, on ? day : null);
+      out.push({ internet_id: r.internet_id, username: r.username, ok: !!(res.ok && res.data?.success), message: res.data?.message || (res.ok ? 'Done' : 'Request failed') });
+      done += 1;
+      setProgress({ done, total: target.length });
+      setResults([...out]);
+    }
+    setRunning(false);
+    const good = out.filter((x) => x.ok && !x.skipped).length;
+    const failed = out.filter((x) => !x.ok).length;
+    if (failed) toast.warning(`${good} updated, ${failed} failed`); else toast.success(`Bill cycle updated for ${good} account(s)`);
+    onDone && onDone();
+  };
+
+  const finished = results && !running;
+  return (
+    <ModalShell visible={visible} title="Bulk Bill Cycle" icon="calendar" onClose={onClose} maxWidth={640} busy={running}
+      footer={finished ? <Btn label="Close" kind="ghost" onPress={onClose} /> : (
+        <>
+          <Btn label="Cancel" kind="ghost" onPress={onClose} disabled={running} />
+          <Btn label={`Update ${target.length} account(s)`} icon="calendar" onPress={run} loading={running} disabled={!canRun} />
+        </>
+      )}>
+      {error ? <Note tone="error" text={error} /> : null}
+      {!ops ? <ActivityIndicator color="#1d4ed8" style={{ marginVertical: 24 }} /> : !results ? (
+        <View style={{ gap: 12 }}>
+          <Note tone="info" text={`${rows.length} internet account(s) selected. Bill cycle is per internet account; each is changed on RADIUS, then here.`} />
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <Text style={[s.label, { flex: 1, marginBottom: 0 }]}>BILL CYCLE</Text>
+            <Text style={s.muted}>{on ? 'On' : 'Off'}</Text>
+            <TouchableOpacity onPress={() => setOn(!on)} accessibilityRole="switch" accessibilityState={{ checked: on }}
+              style={{ width: 42, height: 24, borderRadius: 12, padding: 2, backgroundColor: on ? '#2563eb' : '#cbd5e1', alignItems: on ? 'flex-end' : 'flex-start' }}>
+              <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: '#fff' }} />
+            </TouchableOpacity>
+          </View>
+          {on ? (
+            common.length ? (
+              <View>
+                <Text style={s.label}>DATE *</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {common.map((d) => {
+                    const sel = Number(day) === Number(d);
+                    return (
+                      <TouchableOpacity key={d} onPress={() => setDay(d)} style={{ width: 56, paddingVertical: 7, borderRadius: 8, alignItems: 'center', borderWidth: 1, borderColor: sel ? '#2563eb' : '#cbd5e1', backgroundColor: sel ? '#2563eb' : '#fff' }}>
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: sel ? '#fff' : '#334155' }}>{ord(d)}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                {enabledOps.length > 1 ? <Text style={s.muted}>Dates every selected operator has.</Text> : null}
+              </View>
+            ) : <Note tone="warn" text={enabledOps.length ? 'The selected operators have no bill cycle date in common. Select accounts of one operator.' : 'None of the selected accounts\' operators has bill cycle on (Partner page › Bill Cycle).'} />
+          ) : null}
+          {on && skipped ? <Note tone="warn" text={`${skipped} account(s) belong to an operator without bill cycle and will be left as they are.`} /> : null}
+          <View style={s.table}>
+            <View style={[s.tr, s.thRow]}>
+              <Text style={[s.th, { flex: 1.3 }]}>USERNAME</Text>
+              <Text style={[s.th, { flex: 1.6 }]}>NAME</Text>
+              <Text style={[s.th, { flex: 1.6 }]}>OPERATOR</Text>
+            </View>
+            {rows.slice(0, 200).map((r) => (
+              <View key={r.internet_id} style={s.tr}>
+                <Text style={[s.tdB, { flex: 1.3 }]} numberOfLines={1}>{r.username}</Text>
+                <Text style={[s.td, { flex: 1.6 }]} numberOfLines={1}>{r.full_name || '—'}</Text>
+                <Text style={[s.td, { flex: 1.6 }]} numberOfLines={1}>{r.partner_name || `#${r.partner_id}`}{ops?.[String(r.partner_id)]?.enabled ? '' : ' · no bill cycle'}</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      ) : (
+        <ResultTable progress={progress} results={results} running={running} verb="Updating" />
+      )}
+    </ModalShell>
+  );
+};
+
+// ---------------------------------------------------------------------------------------------
 // Renew (bulk internet recharge)
 // ---------------------------------------------------------------------------------------------
 const pkKey = (p) => (p ? `${p.package_id}:${p.sub_plan_id}` : '');
@@ -317,7 +442,7 @@ export const BulkRechargeModal = ({ visible, rows = [], mode = 'renew', onClose,
   const okItems = listed.filter((x) => ['recharge', 'renewal', 'upgrade', 'change'].includes(planOf(x).action));
   const waitingPick = listed.length - okItems.length;
   const upgrades = okItems.filter((x) => planOf(x).action === 'upgrade').length;
-  const priceOf = (x) => Number(planOf(x).p?.price || 0);
+  const priceOf = (x) => { const pl = planOf(x); const bc = pl.action === 'recharge' ? bcOf(x, pl.p) : null; return Number(bc ? bc.price : pl.p?.price || 0); };
   const total = isChange ? 0 : okItems.reduce((a, x) => a + priceOf(x), 0);
   const perOperator = useMemo(() => {
     const m = {};
@@ -557,7 +682,7 @@ export const BulkRechargeModal = ({ visible, rows = [], mode = 'renew', onClose,
                     {picker}
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, marginTop: 4 }}>
                       <View style={{ flex: 1 }}><ActionNote action={pl.action} x={x} p={pl.p} /></View>
-                      {!isChange ? <Text style={s.tdB}>{pl.p ? rupees(pl.p.price) : '—'}</Text> : null}
+                      {!isChange ? <Text style={s.tdB}>{pl.p ? rupees(priceOf(x)) : '—'}</Text> : null}
                     </View>
                   </View>
                 );
@@ -579,7 +704,7 @@ export const BulkRechargeModal = ({ visible, rows = [], mode = 'renew', onClose,
                     {picker}
                     <ActionNote action={pl.action} x={x} p={pl.p} />
                   </View>
-                  {!isChange ? <Text style={[s.td, { flex: 0.7, textAlign: 'right' }]}>{pl.p ? rupees(pl.p.price) : '—'}</Text> : null}
+                  {!isChange ? <Text style={[s.td, { flex: 0.7, textAlign: 'right' }]}>{pl.p ? rupees(priceOf(x)) : '—'}</Text> : null}
                 </View>
               );
             })}
@@ -1415,6 +1540,19 @@ const PILL = {
 const Pill = ({ text, tone = 'grey' }) => (
   <View style={[s.pill, { backgroundColor: PILL[tone][0] }]}><Text style={[s.pillText, { color: PILL[tone][1] }]}>{text}</Text></View>
 );
+// Renewal of an EXPIRED bill-cycle account with the package picked: runs to the cycle date (plus the
+// further months of a longer package) and what it costs - the same sums as bill_cycle_lib.php bcRenewal()
+const bcOf = (x, p) => {
+  const bc = x?.bill_cycle;
+  if (!bc || !p) return null;
+  const months = Math.max(1, Math.round(Math.max(1, Number(p.validity || 0)) / 30));
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(bc.first_end));
+  if (!m) return null;
+  const e = new Date(Number(m[1]), Number(m[2]) - 1 + (months - 1), Number(bc.day));
+  const p2 = (n) => String(n).padStart(2, '0');
+  const factor = bc.mode === 'prorated' ? (Math.min(Number(bc.first_days), 30) / 30 + (months - 1)) / months : 1;
+  return { end: `${e.getFullYear()}-${p2(e.getMonth() + 1)}-${p2(e.getDate())}`, price: Math.round(Number(p.price || 0) * factor * 100) / 100 };
+};
 // what will happen to one account (Renew / Change Package)
 const ActionPill = ({ action, type, isChange }) => {
   if (isChange) return action === 'change' ? <Pill text="Change" tone="blue" /> : action === 'same' ? <Pill text="No change" tone="grey" /> : <Pill text="Pick a package" tone="amber" />;
@@ -1425,11 +1563,12 @@ const ActionPill = ({ action, type, isChange }) => {
 };
 const ActionNote = ({ action, x, p }) => {
   const days = p ? Number(p.validity || 0) : 0;
+  const bc = action === 'recharge' ? bcOf(x, p) : null;
   const t = {
     upgrade: [`Upgrades now · the current package is cancelled, no refund${days ? `. New expiry ${plusDays(null, days)}` : ''}`, '#b45309'],
     // active, same package: the days are added on top of the current expiry (not a booking)
     renewal: [days && x.expiration ? `Adds ${days} days · new expiry ${plusDays(x.expiration, days)}` : 'Adds the days on top of the current expiry', '#15803d'],
-    recharge: [days ? `Starts today · new expiry ${plusDays(null, days)}` : 'Starts today', '#1d4ed8'],
+    recharge: [bc ? `Starts today · new expiry ${fmtDate(bc.end)} (bill cycle date)` : days ? `Starts today · new expiry ${plusDays(null, days)}` : 'Starts today', '#1d4ed8'],
     change: [x.expiration ? `Expiry: ${fmtDate(x.expiration)} · no change` : 'Expiry: no change', '#1d4ed8'],
     same: ['Already on this package — left as it is', '#64748b'],
     none: [x.note || 'Pick a package', '#b45309'],

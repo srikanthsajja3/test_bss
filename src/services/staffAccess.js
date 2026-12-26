@@ -82,7 +82,12 @@ const TAB_NEEDS = {
   internet_renewals: [['internet.customers', 'view']],
   operator_usage: [['partners.usage', 'allow']],
   payment_gateways: [['pg.accounts', 'view'], ['pg.assign', 'view']],
-  payu_payments: [['payments.razorpay', 'view'], ['payments.payu', 'view'], ['payments.hdfc', 'view'], ['partners.provider_sync', 'view']],
+  payu_payments: [['payments.razorpay', 'view'], ['payments.payu', 'view'], ['payments.hdfc', 'view'], ['payments.easebuzz', 'view'], ['partners.provider_sync', 'view']],
+  pay_razorpay: [['payments.razorpay', 'view']],
+  pay_payu: [['payments.payu', 'view']],
+  pay_hdfc: [['payments.hdfc', 'view']],
+  pay_easebuzz: [['payments.easebuzz', 'view']],
+  pay_sync: [['partners.provider_sync', 'view']],
   staff: [['staff.users', 'view'], ['staff.roles', 'view']],
 };
 

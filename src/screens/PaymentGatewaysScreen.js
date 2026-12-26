@@ -12,8 +12,9 @@ import { OneBssApi } from '../services/oneBssApi';
 import { can } from '../services/staffAccess';
 import { SafeSelect } from '../components/SafeSelect';
 import { ModalShell, Btn, Note } from '../components/internet/shared';
+import { SplitAccountsSummary, OperatorSplitModal } from '../components/partners/EasebuzzSplit';
 
-const GW_COLORS = { payu: ['#16a34a', '#dcfce7'], razorpay: ['#2563eb', '#dbeafe'], hdfc: ['#b91c1c', '#fee2e2'] };
+const GW_COLORS = { payu: ['#16a34a', '#dcfce7'], razorpay: ['#2563eb', '#dbeafe'], hdfc: ['#b91c1c', '#fee2e2'], easebuzz: ['#7c3aed', '#f5f3ff'] };
 const WALLET = { Single: ['Wallet', '#475569'], Internet: ['Internet', '#059669'], IPTV: ['IPTV', '#7c3aed'], OTT: ['OTT', '#0284c7'] };
 
 // ------------------------------------------------------------------ add / edit form
@@ -90,7 +91,10 @@ const AccountForm = ({ visible, onClose, editing, gateways, tops, isSa, onSaved 
                   <Text style={st.label}>{f.label.toUpperCase()}:{f.required ? ' *' : ''}</Text>
                   <View style={st.inputRow}>
                     {f.secret ? <Feather name="lock" size={13} color="#94a3b8" /> : null}
-                    <TextInput style={[st.input, st.inputBare]} value={vals[f.id] || ''} onChangeText={(t) => setVals((o) => ({ ...o, [f.id]: t }))}
+                    {f.numeric ? <Text style={{ fontSize: 14, fontWeight: '700', color: '#64748b' }}>₹</Text> : null}
+                    <TextInput style={[st.input, st.inputBare]} value={vals[f.id] || ''}
+                      onChangeText={(t) => setVals((o) => ({ ...o, [f.id]: f.numeric ? t.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1') : t }))}
+                      keyboardType={f.numeric ? 'decimal-pad' : 'default'} inputMode={f.numeric ? 'decimal' : undefined}
                       secureTextEntry={!!f.secret} autoCapitalize="none" autoCorrect={false}
                       placeholder={saved ? 'Saved — type to change' : f.hint || (f.secret ? 'Secret — stored encrypted' : '')} placeholderTextColor="#94a3b8" />
                     {saved && !(vals[f.id] || '') ? <Text style={st.savedTag}>Saved</Text> : null}
@@ -129,6 +133,7 @@ export const PaymentGatewaysScreen = ({ user }) => {
   const [sel, setSel] = useState({}); // ticked operators for bulk assign
   const [bulk, setBulk] = useState({ account: '', purpose: 'topup_all' });
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [split, setSplit] = useState(null); // { account, operator|null }
 
   const cAdd = can(user, 'pg.accounts', 'add');
   const cEdit = can(user, 'pg.accounts', 'edit');
@@ -175,6 +180,9 @@ export const PaymentGatewaysScreen = ({ user }) => {
     if (!res.ok || res.data?.success === false) { toast.error(res.data?.message || 'Could not save'); return; }
     toast.success(res.data.message || 'Saved');
     setAssign((o) => ({ ...o, operators: o.operators.map((x) => (x.partner_id === op.partner_id ? { ...x, assigned: { ...(x.assigned || {}), [purpose]: Number(accId) || 0 } } : x)) }));
+    // an Easebuzz top-up gateway: ask which split accounts and what % right away
+    const acc = (assign?.accounts || []).find((a) => Number(a.id) === Number(accId));
+    if (acc && acc.gateway === 'easebuzz' && purpose.startsWith('topup_')) setSplit({ account: acc, operator: op });
   };
 
   const selIds = Object.keys(sel).filter((k) => sel[k]).map(Number);
@@ -266,12 +274,13 @@ export const PaymentGatewaysScreen = ({ user }) => {
                             <View key={f.id} style={st.fieldRow}>
                               <Text style={st.fieldLbl} numberOfLines={1}>{f.label}</Text>
                               <Text style={[st.fieldVal, f.secret && { color: v?.saved ? '#047857' : '#b45309' }]} numberOfLines={1}>
-                                {f.secret ? (v?.saved ? '•••••••• saved' : 'not set') : (v?.value || '—')}
+                                {f.secret ? (v?.saved ? '•••••••• saved' : 'not set') : f.numeric ? (v?.value ? `₹${Number(v.value).toLocaleString('en-IN')}` : 'not set') : (v?.value || '—')}
                               </Text>
                             </View>
                           );
                         })}
                       </View>
+                      {a.gateway === 'easebuzz' ? <SplitAccountsSummary account={a} canEdit={cEdit} version={data} /> : null}
                       <View style={st.accFoot}>
                         <Text style={st.used}>{a.used_by ? `Used by ${a.used_by} operator${a.used_by === 1 ? '' : 's'}` : 'Not given to any operator'}</Text>
                         <View style={{ flexDirection: 'row', gap: 6 }}>
@@ -357,6 +366,15 @@ export const PaymentGatewaysScreen = ({ user }) => {
                       disabled={!cAssign || savingCell === `${o.partner_id}:${purpose}`} onChange={(v) => setFor(o, purpose, v)} />
                   </View>
                   {savingCell === `${o.partner_id}:${purpose}` ? <ActivityIndicator size="small" color="#0f766e" /> : null}
+                  {(() => {
+                    const acc = tag ? (assign?.accounts || []).find((a) => Number(a.id) === Number(o.assigned?.[purpose] || 0)) : null;
+                    return acc && acc.gateway === 'easebuzz' ? (
+                      <TouchableOpacity style={st.splitBtn} onPress={() => setSplit({ account: acc, operator: o })} accessibilityLabel="Easebuzz split">
+                        <Feather name="git-branch" size={12} color="#7c3aed" />
+                        <Text style={st.splitBtnText}>Split</Text>
+                      </TouchableOpacity>
+                    ) : null;
+                  })()}
                 </View>
               );
               const topups = (
@@ -391,6 +409,7 @@ export const PaymentGatewaysScreen = ({ user }) => {
         )}
       </ScrollView>
 
+      <OperatorSplitModal target={split} canEdit={cAssign} onClose={() => setSplit(null)} />
       <AccountForm visible={!!form} editing={form?.editing || null} onClose={() => setForm(null)} gateways={gws} tops={data.tops || []}
         isSa={!!data.is_super_admin} onSaved={() => { load(); if (tab === 'assign') loadAssign(); }} />
     </View>
@@ -398,6 +417,15 @@ export const PaymentGatewaysScreen = ({ user }) => {
 };
 
 const st = StyleSheet.create({
+  splitPanel: { gap: 6, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#ede9fe', backgroundColor: '#fdfcff' },
+  splitHead: { fontSize: 11.5, fontWeight: '800', color: '#7c3aed', textTransform: 'uppercase', letterSpacing: 0.4 },
+  splitItem: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
+  iconBtnSm: { width: 26, height: 26, borderRadius: 7, borderWidth: 1, borderColor: '#ddd6fe', alignItems: 'center', justifyContent: 'center', backgroundColor: '#ffffff' },
+  hint: { fontSize: 11.5, color: '#64748b', marginTop: 4 },
+  splitBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, height: 28, borderRadius: 7, borderWidth: 1, borderColor: '#ddd6fe', backgroundColor: '#f5f3ff' },
+  splitBtnText: { fontSize: 11.5, fontWeight: '700', color: '#7c3aed' },
+  splitRow: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#e2e8f0' },
+  splitInput: { width: 70, height: 36, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: '#cbd5e1', textAlign: 'right', fontSize: 14, fontWeight: '700', color: '#0f172a', outlineStyle: 'none' },
   page: { flex: 1, paddingHorizontal: 20, paddingTop: 16, gap: 12 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' },

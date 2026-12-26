@@ -433,15 +433,9 @@ export const ComboRechargeModal = ({ visible, inline = false, onClose, customer,
                   <Text style={styles.billPrice}>{money(cpR.option.price)}</Text>
                 </View>
                 <View style={styles.billRow}>
-                  <Text style={styles.billName}>Unused internet{cpR.days_left !== undefined ? ` (${cpR.days_left} days)` : ''}</Text>
-                  <Text style={[styles.billPrice, { color: '#0f766e' }]}>- {money(Number(cpR.option.credit || 0) - Number(cpR.option.iptv_credit || 0))}</Text>
+                  <Text style={styles.billName}>Unused days{cpR.days_left !== undefined ? ` (${cpR.days_left} days)` : ''}</Text>
+                  <Text style={[styles.billPrice, { color: '#0f766e' }]}>- {money(cpR.option.credit)}</Text>
                 </View>
-                {Number(cpR.option.iptv_credit) > 0 ? (
-                  <View style={styles.billRow}>
-                    <Text style={styles.billName}>Unused IPTV</Text>
-                    <Text style={[styles.billPrice, { color: '#0f766e' }]}>- {money(cpR.option.iptv_credit)}</Text>
-                  </View>
-                ) : null}
               </>
             )
           ) : mode === 'switch' ? (combo.switch?.lines || []).map((l, i) => (
@@ -469,39 +463,26 @@ export const ComboRechargeModal = ({ visible, inline = false, onClose, customer,
         <>
           <View style={styles.billRow}>
             <Text style={[styles.billName, { fontWeight: '700' }]} numberOfLines={2}>{combo.combo_name}</Text>
-            {aligned ? null : <Text style={styles.billPrice}>{money(comboNow)}</Text>}
+            <Text style={styles.billPrice}>{money(comboNow)}</Text>
           </View>
           {aligned ? (
-            // IPTV made to end with the internet: how its part of the price is worked out
+            // the combo has ONE price: never the Internet / IPTV amounts, only what period it is for
             <View style={styles.calcBox}>
-              <View style={styles.billRow}>
-                <Text style={styles.billName}>Internet · {combo.internet?.sub_plan_name || `${combo.internet?.validity || ''} days`}</Text>
-                <Text style={styles.billPrice}>{money(combo.split?.internet)}</Text>
-              </View>
-              <View style={styles.billRow}>
-                <Text style={styles.billName}>IPTV · {tvPeriod.days} days</Text>
-                <Text style={styles.billPrice}>{money(combo.iptv_price_now)}</Text>
-              </View>
+              {combo.bill_cycle ? (
+                // bill cycle: both parts run to the cycle date
+                <Text style={[styles.calcLine, { color: '#1d4ed8', fontWeight: '700' }]}>
+                  {combo.bill_cycle.note}
+                </Text>
+              ) : (
               <Text style={styles.calcLine}>
-                {money(combo.split?.iptv)} for {tvPeriod.full_days} days ÷ {tvPeriod.full_days} × {tvPeriod.days} days = {money(combo.iptv_price_now)}
-              </Text>
-              <Text style={styles.calcLine}>
+                IPTV for {tvPeriod.days} days:{' '}
                 {tvPeriod.days > tvPeriod.full_days
                   ? `${tvPeriod.days - tvPeriod.full_days} extra days so the IPTV ends with the internet`
                   : `${tvPeriod.full_days - tvPeriod.days} days fewer: the STB is already paid till ${formatApiDate(opts?.iptv_paid_till)}`}
                 {tvPeriod.from ? `, from ${formatApiDate(tvPeriod.from)}` : ', from today'}.
               </Text>
-              {combo.split?.ott ? (
-                <View style={styles.billRow}>
-                  <Text style={styles.billName}>OTT</Text>
-                  <Text style={styles.billPrice}>{money(combo.split.ott)}</Text>
-                </View>
-              ) : null}
-              <View style={[styles.billRow, { borderTopWidth: 1, borderTopColor: 'rgba(0,0,0,0.08)', marginTop: 4, paddingTop: 6 }]}>
-                <Text style={[styles.billName, { fontWeight: '700' }]}>Combo now</Text>
-                <Text style={styles.billPrice}>{money(comboNow)}</Text>
-              </View>
-              {Number(combo.price) !== comboNow ? <Text style={styles.calcLine}>(combo price for {tvPeriod.full_days} days: {money(combo.price)})</Text> : null}
+              )}
+              {Number(combo.price) !== comboNow ? <Text style={styles.calcLine}>Combo price for {tvPeriod.full_days} days: {money(combo.price)}</Text> : null}
             </View>
           ) : months > 1 ? <Text style={styles.billSub}>{months} months</Text> : null}
           {combo.iptv?.sub_plan_id ? (

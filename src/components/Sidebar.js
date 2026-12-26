@@ -28,6 +28,16 @@ const txnSubs = (isOperator) => [
   { id: 'txn_statement', label: isOperator ? 'Wallet statement' : 'Partner statements', icon: 'file-text' },
 ];
 
+// Online Payments group (super admin): one sub-page per gateway + Provider Wallet Sync
+const PAY_SUBS = [
+  { id: 'pay_razorpay', label: 'Razorpay', icon: 'shield', color: '#0284c7' },
+  { id: 'pay_payu', label: 'PayU', icon: 'credit-card', color: '#059669' },
+  { id: 'pay_hdfc', label: 'HDFC', icon: 'shield', color: '#1d4ed8' },
+  { id: 'pay_easebuzz', label: 'Easebuzz', icon: 'credit-card', color: '#7c3aed' },
+  { id: 'pay_sync', label: 'Partner Wallet Sync', icon: 'repeat', color: '#0f172a' },
+];
+const PAY_TABS = ['payu_payments', ...PAY_SUBS.map((x) => x.id)];
+
 // Inventory group: Inward Stock, Devices Stock, Vendors & Models
 const INVENTORY_TABS = [
   'inventory',
@@ -125,7 +135,8 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
     OPEN_GROUPS = new Set(n);
     return n;
   });
-  const GROUPS = ['packages', 'transactions', 'networking', 'customers', 'inventory', 'auto_renewals'];
+  const GROUPS = ['packages', 'transactions', 'networking', 'customers', 'inventory', 'auto_renewals', 'payu_payments'];
+  const paySubs = PAY_SUBS.filter((sub) => tabAllowed(user, sub.id));
 
   return (
     <View 
@@ -165,7 +176,9 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                     ? TXN_TABS.includes(activeTab)
                     : item.id === 'auto_renewals'
                       ? ['internet_renewals', 'iptv_renewals'].includes(activeTab)
-                      : activeTab === item.id;
+                      : item.id === 'payu_payments'
+                        ? PAY_TABS.includes(activeTab)
+                        : activeTab === item.id;
           return (
             <React.Fragment key={item.id}>
               <TouchableOpacity
@@ -204,7 +217,9 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                           ? packagesHome(user)
                           : item.id === 'auto_renewals'
                             ? (renewalSubs[0] ? renewalSubs[0].id : 'internet_renewals')
-                            : item.id
+                            : item.id === 'payu_payments'
+                              ? (paySubs[0] ? paySubs[0].id : 'payu_payments')
+                              : item.id
                   );
                 }}
                 title={item.label}
@@ -254,6 +269,24 @@ export const Sidebar = ({ activeTab, onSelectTab, user, onLogout, isCollapsed, o
                       >
                         <Feather name={sub.icon} size={13} color={on ? '#0f766e' : COLORS.textMuted} />
                         <Text style={[styles.treeSubText, on && { color: '#0f766e', fontWeight: '700' }]}>{sub.label}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+
+              {item.id === 'payu_payments' && !isCollapsed && openGroups.has('payu_payments') && (
+                <View style={styles.treeContainer}>
+                  {paySubs.map((sub) => {
+                    const on = activeTab === sub.id;
+                    return (
+                      <TouchableOpacity
+                        key={sub.id}
+                        style={[styles.treeSubItem, on && { backgroundColor: `${sub.color}14` }]}
+                        onPress={() => onSelectTab(sub.id)}
+                      >
+                        <Feather name={sub.icon} size={13} color={on ? sub.color : COLORS.textMuted} />
+                        <Text style={[styles.treeSubText, on && { color: sub.color, fontWeight: '700' }]}>{sub.label}</Text>
                       </TouchableOpacity>
                     );
                   })}

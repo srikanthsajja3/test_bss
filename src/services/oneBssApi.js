@@ -15,12 +15,12 @@
 const getDefaultBaseUrl = () => {
   if (typeof window !== 'undefined' && window.location?.origin) {
     if (window.location.origin.includes('localhost') || window.location.origin.includes('127.0.0.1')) {
-      return 'https://demo.onebss.in/b_bss'; // 'https://crm.polfibernet.in/api';
+      return 'https://crm.polfibernet.in/api';
     }
     return `${window.location.origin}/api`;
   }
 
-  return 'https://demo.onebss.in/b_bss'; // 'https://crm.polfibernet.in/api';
+  return 'https://crm.polfibernet.in/api';
 };
 
 const DEFAULT_BASE_URL = getDefaultBaseUrl();
@@ -964,6 +964,20 @@ export const OneBssApi = {
     post('/ott_recharge.php', { ott_id: toNum(ottId), sub_plan_id: toNum(subPlanId), ...(clientRef ? { client_ref: clientRef } : {}), ...(internetId ? { internet_id: toNum(internetId) } : {}) }),
   // Recharge from an internet account (recharge_menu.php): what it offers, accounts, renewal
   getRechargeMenu: async (internetId) => get(`/recharge_menu.php?internet_id=${q(internetId)}`),
+  // Bill cycle (bill_cycle.php): an operator's settings, and the price of a bill-cycle renewal
+  getBillCycle: async (partnerId) => get(`/bill_cycle.php?partner_id=${q(partnerId)}`),
+  saveBillCycle: async (partnerId, enabled, days, mode) => post('/bill_cycle.php', { partner_id: toNum(partnerId), enabled: enabled ? 1 : 0, days, mode }),
+  getBillCycleQuote: async (internetId, subPlanId) => get(`/bill_cycle.php?quote=1&internet_id=${q(internetId)}&sub_plan_id=${q(subPlanId)}`),
+  // one internet account's bill cycle (per account): read / change (RADIUS Update Customer)
+  getAccountBillCycle: async (internetId) => get(`/bill_cycle.php?internet_id=${q(internetId)}`),
+  setAccountBillCycle: async (internetId, enabled, day) => post('/bill_cycle.php', { action: 'customer', internet_id: toNum(internetId), enabled: enabled ? 1 : 0, day: day ? Number(day) : 0 }),
+  // MAC / TR-069 of an internet account as last read from RADIUS (refresh = read it again now)
+  getInternetDevice: async (internetId, refresh = false) => get(`/internet_device_info.php?internet_id=${q(internetId)}${refresh ? '&refresh=1' : ''}`),
+  // live TR-069 details of the account's ONU / router; refresh = ask the device for new values
+  getInternetTr069: async (internetId) => get(`/internet_tr069.php?internet_id=${q(internetId)}`),
+  // body: { action: 'wifi', key, ssid, password, channel, enabled } | { action: 'wan', username, password, vlan }
+  changeInternetTr069: async (internetId, body) => post('/internet_tr069_change.php', { ...body, internet_id: toNum(internetId) }),
+  refreshInternetTr069: async (internetId) => post('/internet_tr069.php', { internet_id: toNum(internetId), action: 'refresh' }),
   // an IPTV account for a customer with no STB yet (iptv_pending_account.php)
   // setup: a branch code (string) or { branch_code, has_box, stb }; nothing = ask what is needed
   createPendingIptv: async (internetId, setup = '') => {
@@ -981,6 +995,9 @@ export const OneBssApi = {
   checkIptvStb: async (internetId, stb) =>
     post('/iptv_pending_account.php', { internet_id: toNum(internetId), stb: String(stb || '').toUpperCase(), check_stb: true }),
   // Change plan of an active internet account / combo (change_plan.php)
+  // Cancel a running subscription (super admin / Super Distributor): quote, then cancel & refund
+  getSubscriptionCancel: async (kind, id) => get(`/subscription_cancel.php?kind=${q(kind)}&id=${q(id)}`),
+  cancelSubscription: async (kind, id, reason, expectedRefund) => post('/subscription_cancel.php', { kind, id: toNum(id), reason: String(reason || ''), expected_refund: expectedRefund }),
   getChangePlanOptions: async (internetId) => get(`/change_plan.php?internet_id=${q(internetId)}`),
   changePlan: async (body) => post('/change_plan.php', body),
   deactivateOtt: async (ottId) => post('/ott_deactivate.php', { ott_id: toNum(ottId) }),
@@ -1070,21 +1087,25 @@ export const OneBssApi = {
   },
 
   // super admin: credit / debit one wallet (walletType needed when the partner has separate wallets)
-  topupWallet: async (partnerId, amount, remark = 'Wallet top-up', walletType = '') => {
+  // paymentMode (Cash / Online Transfer / ...): the server writes it into the remark ("<note> · via Cash")
+  topupWallet: async (partnerId, amount, remark = 'Wallet top-up', walletType = '', paymentMode = '') => {
     const amt = Number(amount);
     if (!(amt > 0)) return clientError('Enter an amount greater than 0.');
     const err = requireArg(partnerId, 'partner_id');
     if (err) return clientError(err);
-    return post('/wallet_credit_debit.php', { partner_id: toNum(partnerId), amount: amt, type: 'credit', remark: String(remark || 'Wallet top-up'), ...(walletType ? { wallet_type: walletType } : {}) });
+    return post('/wallet_credit_debit.php', { partner_id: toNum(partnerId), amount: amt, type: 'credit', remark: String(remark || (paymentMode ? '' : 'Wallet top-up')), ...(walletType ? { wallet_type: walletType } : {}), ...(paymentMode ? { payment_mode: paymentMode } : {}) });
   },
 
-  debitWallet: async (partnerId, amount, remark = 'Wallet debit', walletType = '') => {
+  debitWallet: async (partnerId, amount, remark = 'Wallet debit', walletType = '', paymentMode = '') => {
     const amt = Number(amount);
     if (!(amt > 0)) return clientError('Enter an amount greater than 0.');
     const err = requireArg(partnerId, 'partner_id');
     if (err) return clientError(err);
-    return post('/wallet_credit_debit.php', { partner_id: toNum(partnerId), amount: amt, type: 'debit', remark: String(remark || 'Wallet debit'), ...(walletType ? { wallet_type: walletType } : {}) });
+    return post('/wallet_credit_debit.php', { partner_id: toNum(partnerId), amount: amt, type: 'debit', remark: String(remark || (paymentMode ? '' : 'Wallet debit')), ...(walletType ? { wallet_type: walletType } : {}), ...(paymentMode ? { payment_mode: paymentMode } : {}) });
   },
+  // a credit / debit made by hand: change its payment mode and note (super admin; the amount stays)
+  editWalletEntry: async (partnerId, ledgerId, paymentMode, remark = '') =>
+    post('/wallet_credit_debit.php', { action: 'edit', partner_id: toNum(partnerId), ledger_id: toNum(ledgerId), payment_mode: paymentMode, remark: String(remark || '') }),
 
   // one wallet vs separate Internet / IPTV / OTT wallets (super admin switches; money moves along)
   getWalletMode: async (partnerId) => get(`/wallet_mode.php?partner_id=${q(partnerId)}`),
@@ -1098,8 +1119,10 @@ export const OneBssApi = {
   savePgSettings: async (partnerId, matrix) => post('/pg/pg_settings.php', { partner_id: toNum(partnerId), matrix }),
 
   // Add / Edit partner: is this RADIUS token free? -> { available, used_by, message }
-  checkInternetToken: async (token, partnerId = null) =>
-    post('/check_internet_token.php', { internet_token: String(token || '').trim(), ...(partnerId ? { partner_id: toNum(partnerId) } : {}) }),
+  // extra: { internet_base_url, internet_partner_id, internet_branch_id } - a token may be shared by
+  // operators of one RADIUS partner when their branches differ
+  checkInternetToken: async (token, partnerId = null, extra = null) =>
+    post('/check_internet_token.php', { internet_token: String(token || '').trim(), ...(partnerId ? { partner_id: toNum(partnerId) } : {}), ...(extra || {}) }),
 
   // ------------------------------------------------------------------
   // Recharge
@@ -1204,10 +1227,18 @@ export const OneBssApi = {
   // Customer app login of one customer + their online payments (customer_login_admin.php)
   getCustomerLogin: async (custId) => get(`/customer_login_admin.php?cust_id=${q(custId)}`),
   setCustomerLoginPassword: async (custId, password) => post('/customer_login_admin.php', { cust_id: toNum(custId), action: 'set', password }),
+  // the login uses the portal password this internet account has in RADIUS
+  setCustomerPortalPassword: async (custId, internetId) => post('/customer_login_admin.php', { cust_id: toNum(custId), action: 'portal', internet_id: toNum(internetId) }),
   setCustomerLoginEnabled: async (custId, enabled) => post('/customer_login_admin.php', { cust_id: toNum(custId), action: enabled ? 'enable' : 'disable' }),
   retryCustomerPayment: async (paymentId) => post('/customer_login_admin.php', { action: 'retry', payment_id: toNum(paymentId) }),
   assignPgAccountMany: async (partnerIds, purpose, accountId) => post('/pg/pg_accounts.php', { action: 'assign_many', partner_ids: partnerIds.map(toNum), purpose, pg_account_id: toNum(accountId) }),
   getPgAssignmentsFor: async (partnerId) => get(`/pg/pg_accounts.php?op=assign&partner_id=${q(partnerId)}`),
+  // Easebuzz Slices (pg/easebuzz_splits.php): split accounts of a gateway account + each operator's split
+  getEbSplits: async (accountId, partnerId = 0) => get(`/pg/easebuzz_splits.php?pg_account_id=${q(accountId)}${partnerId ? `&partner_id=${q(partnerId)}` : ''}`),
+  saveEbSplitAccount: async (accountId, body) => post('/pg/easebuzz_splits.php', { action: 'account_save', pg_account_id: toNum(accountId), ...body }),
+  deleteEbSplitAccount: async (accountId, id) => post('/pg/easebuzz_splits.php', { action: 'account_delete', pg_account_id: toNum(accountId), id: toNum(id) }),
+  saveEbOperatorSplit: async (accountId, partnerId, shares) => post('/pg/easebuzz_splits.php', { action: 'operator_save', pg_account_id: toNum(accountId), partner_id: toNum(partnerId), shares }),
+  clearEbOperatorSplit: async (accountId, partnerId) => post('/pg/easebuzz_splits.php', { action: 'operator_clear', pg_account_id: toNum(accountId), partner_id: toNum(partnerId) }),
   getPgAssignments: async (topId) => get(`/pg/pg_accounts.php?op=assign${topId ? `&top_id=${q(topId)}` : ''}`),
   assignPgAccount: async (partnerId, purpose, accountId) => post('/pg/pg_accounts.php', { action: 'assign', partner_id: toNum(partnerId), purpose, pg_account_id: toNum(accountId) }),
   // Online recharge per account (customer_online_plans.php): type, account(s), package, customer price.
@@ -1337,8 +1368,9 @@ export const OneBssApi = {
   getIptvRechargePlans: async (iptvId, internetId = null, months = null) =>
     get(`/iptv_recharge_plans.php?iptv_id=${q(iptvId)}${months ? `&months=${q(months)}` : internetId ? `&internet_id=${q(internetId)}` : ''}`),
 
-  syncIptvBranches: async (partnerId, key = '') =>
-    post('/iptv_branch_sync.php', { partner_id: toNum(partnerId), key: String(key || '') }),
+  // extra: { iptv_operator_id, preview: true (who the key belongs to, nothing saved), save_mapping: true }
+  syncIptvBranches: async (partnerId, key = '', extra = {}) =>
+    post('/iptv_branch_sync.php', { partner_id: toNum(partnerId), key: String(key || ''), ...extra }),
 
   getIptvBranchMapping: async (partnerId, assignedOnly = false) => get(`/iptv_branch_mapping.php?partner_id=${q(partnerId)}${assignedOnly ? '&assigned_only=1' : ''}`),
 
@@ -1537,6 +1569,8 @@ export const OneBssApi = {
     if (params.q) qs.set('q', params.q);
     if (params.page) qs.set('page', params.page);
     if (params.limit) qs.set('limit', params.limit);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
     const s = qs.toString();
     return get(`/iptv_renewal_monitor.php${s ? `?${s}` : ''}`);
   },
@@ -1586,6 +1620,8 @@ export const OneBssApi = {
     if (params.q) qs.set('q', params.q);
     if (params.page) qs.set('page', params.page);
     if (params.limit) qs.set('limit', params.limit);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
     const s = qs.toString();
     return get(`/pg/payu_payments.php${s ? `?${s}` : ''}`);
   },
@@ -1613,6 +1649,8 @@ export const OneBssApi = {
     if (params.q) qs.set('q', params.q);
     if (params.page) qs.set('page', params.page);
     if (params.limit) qs.set('limit', params.limit);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
     const s = qs.toString();
     return get(`/pg/razorpay/razorpay_payments.php${s ? `?${s}` : ''}`);
   },
@@ -1648,10 +1686,40 @@ export const OneBssApi = {
     if (params.q) qs.set('q', params.q);
     if (params.page) qs.set('page', params.page);
     if (params.limit) qs.set('limit', params.limit);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
     const s = qs.toString();
     return get(`/pg/hdfc_payments.php${s ? `?${s}` : ''}`);
   },
   hdfcRecheck: async (txnid) => post('/pg/hdfc_payments.php', { action: 'recheck', txnid }),
+
+  // ------------------------------------------------------------------
+  // Easebuzz Split Payments Link wallet top-up (pg/easebuzz/).
+  // ------------------------------------------------------------------
+  easebuzzInitiate: async (amount, remark = '', walletType = '', extra = {}) => {
+    const amt = Number(amount);
+    if (!(amt > 0)) return clientError('Enter an amount greater than 0.');
+    return post('/pg/easebuzz_initiate.php', {
+      amount: amt,
+      remark: String(remark || '').trim(),
+      ...(walletType ? { wallet_type: walletType } : {}),
+      ...(extra || {}),
+    });
+  },
+  easebuzzPayment: async (txnid, check = true) =>
+    get(`/pg/easebuzz_payments.php?txnid=${q(txnid)}${check ? '&check=1' : ''}`),
+  easebuzzPayments: async (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set('status', params.status);
+    if (params.q) qs.set('q', params.q);
+    if (params.page) qs.set('page', params.page);
+    if (params.limit) qs.set('limit', params.limit);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    const s = qs.toString();
+    return get(`/pg/easebuzz_payments.php${s ? `?${s}` : ''}`);
+  },
+  easebuzzRecheck: async (txnid) => post('/pg/easebuzz_payments.php', { action: 'recheck', txnid }),
   getInventoryVendorsAndModels: async () => get('/inventory/get_vendors_models.php'),
 
   // Master stock (super admin): catalog products -> vendors -> models, the office staff who receive
@@ -1682,6 +1750,8 @@ export const OneBssApi = {
     if (params.type && params.type !== 'all') qs.set('type', params.type);
     if (params.search) qs.set('search', params.search);
     if (params.limit) qs.set('limit', params.limit);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
     if (params.offset !== undefined) qs.set('offset', params.offset);
     const queryStr = qs.toString();
     return get(`/inventory/get_onus.php${queryStr ? `?${queryStr}` : ''}`);

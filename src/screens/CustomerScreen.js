@@ -5,12 +5,15 @@ import { COLORS, GLASS_CARD_INTERACTIVE } from '../constants/theme';
 import { OneBssApi, setApiConfig, newClientRef, decodeJwt } from '../services/oneBssApi';
 import { MobileChangeModal, mobileChangeAccounts, mobileChangeEnabled, mobileChangeOk, mobileChangeKind } from '../components/MobileChangeModal';
 import { IptvBranchModal } from '../components/IptvBranchModal';
-import { BulkOperationsMenu, BulkMigrateModal, BulkRechargeModal, BulkIptvRechargeModal } from '../components/internet/BulkOperations';
+import { BulkOperationsMenu, BulkMigrateModal, BulkRechargeModal, BulkIptvRechargeModal, BulkBillCycleModal } from '../components/internet/BulkOperations';
 import { toast } from '../components/toast/toast';
 import { confirmDialog } from '../components/confirm/confirmDialog';
 import { AddCustomerScreen } from './AddCustomerScreen';
 import { IptvAccountDetails } from '../components/IptvAccountDetails';
 import { InternetRechargeModal } from '../components/internet/InternetRechargeModal';
+import { InternetDeviceCard } from '../components/internet/InternetDeviceCard';
+import { InternetSettingsPanel } from '../components/internet/InternetSettingsPanel';
+import { InternetTr069Panel } from '../components/internet/InternetTr069Panel';
 import { PasswordModal, NetworkingModal, SessionHistoryModal, AuthLogsModal, VerifyCustomerModal, DocumentsModal } from '../components/internet/AccountActionModals';
 import { CustomerComplaintsPanel } from '../components/support/ComplaintParts';
 import { can, staffCustomerScope, canAny } from '../services/staffAccess';
@@ -36,6 +39,7 @@ import { CustomerWalletPanel } from './CustomerWalletScreen';
 import { OnlineSessionPanel } from '../components/internet/OnlineSessionPanel';
 import { IptvImportModal } from '../components/iptv/IptvImportModal';
 import { IptvLinkModal } from '../components/iptv/IptvLinkModal';
+import { CancelSubscriptionModal } from '../components/recharge/CancelSubscriptionModal';
 
 const calculateBalanceDays = (expiryDateStr) => {
   if (!expiryDateStr || expiryDateStr === '—' || expiryDateStr === 'N/A') {
@@ -470,6 +474,18 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
   const [bulkMenu, setBulkMenu] = useState(false);
   const [bulkOp, setBulkOp] = useState(null); // 'migrate' | 'recharge'
   const bulkRows = Object.values(bulkSel);
+  // Bulk > Bill Cycle: only when an operator of the ticked accounts has bill cycle on
+  const [bulkHasBc, setBulkHasBc] = useState(false);
+  useEffect(() => {
+    if (!bulkMenu || viewMode === 'iptv') return undefined;
+    let on = true;
+    setBulkHasBc(false);
+    const ids = [...new Set(Object.values(bulkSel).map((r) => String(r.partner_id || '')).filter(Boolean))];
+    Promise.all(ids.map((id) => OneBssApi.getBillCycle(id))).then((all) => {
+      if (on) setBulkHasBc(all.some((r) => r.ok && r.data?.success && r.data.enabled));
+    });
+    return () => { on = false; };
+  }, [bulkMenu]); // eslint-disable-line react-hooks/exhaustive-deps
   // Bulk Operations (IPTV list): ticked STBs { [iptv_id]: row }
   const [iptvSel, setIptvSel] = useState({});
   const iptvRows = Object.values(iptvSel);
@@ -889,6 +905,14 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
             Promise.allSettled(ids.map((id) => OneBssApi.syncInternetCustomerDetail(id))).then((results) => {
               const failed = results.filter((r) => r.status === 'rejected' || !r.value?.ok);
               if (failed.length < results.length) listStaleRef.current = true;
+              // the number changed at RADIUS: the server made this account its own customer
+              const gone = ids.map((id, i) => ({ id, to: results[i].value?.data?.cust_id })).filter((x) => x.to && String(x.to) !== key);
+              if (gone.length) {
+                toast.info(`The mobile number changed at RADIUS: ${gone.length === 1 ? 'one account is' : `${gone.length} accounts are`} now a separate customer (#${gone[0].to}).`);
+                const h = typeof window !== 'undefined' ? String(window.location.hash || '') : '';
+                const open = gone.find((x) => new RegExp(`open=int_${x.id}(&|$)`).test(h));
+                if (open) window.location.hash = buildListHash([`sub_id=${open.to}`, `open=int_${open.id}`]);
+              }
               if (failed.length) {
                 const msg = failed[0].value?.data?.message || 'gateway unreachable';
                 problems.push(`Internet: ${failed.length} of ${ids.length} not synced (${msg})`);
@@ -1474,6 +1498,21 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
   const [documentsOpen, setDocumentsOpen] = useState(false);
   // internet account page: the selected tab (Basic Info first)
   const [internetTab, setInternetTab] = useState('basic');
+  // internet account page: the customer card is pinned at the top (PC); sizes for the menu's own scroll
+  const acctScrollRef = React.useRef(null);
+  const acctBodyRef = React.useRef(null);
+  const [acctHeadH, setAcctHeadH] = useState(0);
+  const [acctViewH, setAcctViewH] = useState(0);
+  const pinHead = Platform.OS === 'web' && width >= 768 && acctViewH >= 460 && acctHeadH > 0 && acctHeadH < acctViewH * 0.45;
+  // another tab: its details start at their top, right under the pinned part
+  const openInternetTab = (id) => {
+    setInternetTab(id);
+    const sc = acctScrollRef.current?.getScrollableNode?.();
+    const body = acctBodyRef.current;
+    if (Platform.OS !== 'web' || !sc?.getBoundingClientRect || !body?.getBoundingClientRect) return;
+    const off = body.getBoundingClientRect().top - sc.getBoundingClientRect().top - (pinHead ? acctHeadH : 0);
+    if (off < 0) sc.scrollTop += off;
+  };
   // live online state from the Online Session tab (RADIUS), shown in the header right away
   // instead of waiting for the account to be synced again
   const [onlineOverride, setOnlineOverride] = useState(null);
@@ -1570,6 +1609,16 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     if (!acc) return Promise.resolve(false);
     return runRecharge({ kind: 'ott', id: acc.id, subPlanId, internetId: hubInternetId, label: `OTT ${acc.subscriber_id || `#${acc.id}`}` });
   };
+  // Cancel a running subscription with refund: super admin and Super Distributor only (+ their
+  // staff with subscription.cancel); Distributors / Sub Distributors / operators: no button
+  const [cancelSubFor, setCancelSubFor] = useState(null); // { kind, id, label }
+  const canCancelSub = (String(user?.role || '').toLowerCase().replace(/[\s_-]+/g, '') === 'superadmin'
+    || (user?.role === 'admin' && !!(user?.is_top ?? decodeJwt(user?.token || '')?.is_top))) && can(user, 'subscription.cancel');
+  const openCancelSub = (kind, acc) => setCancelSubFor({
+    kind, id: kind === 'internet' ? acc.internet_id : acc.id,
+    label: kind === 'internet' ? `Internet ${acc.username || ''}` : `IPTV ${acc.stb_box || acc.device_name || ''}`,
+  });
+
   const deactivateOtt = async (acc) => {
     const ok = typeof window !== 'undefined' && window.confirm
       ? window.confirm(`Stop the OTT package "${acc.package_name || ''}" for ${acc.subscriber_id}? The remaining days are lost and nothing is refunded.`)
@@ -2185,6 +2234,8 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
 
   const accountActionModals = (
     <>
+      {/* Cancel a running subscription (super admin / Super Distributor) - overview cards and the account page */}
+      <CancelSubscriptionModal target={cancelSubFor} onClose={() => setCancelSubFor(null)} onDone={() => { if (activeCustomerId !== null) fetchCustomerDetails(activeCustomerId, true); try { window.dispatchEvent(new CustomEvent('onebss:data-changed', { detail: { reason: 'subscription_cancel' } })); } catch (e) {} }} />
       {/* ONU details — opened from the list row or the internet account page */}
       <CustomerDevicesModal
         visible={!!selectedDevicesCustomer}
@@ -2745,11 +2796,6 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       // account's Recharge window
     />
   ) : null;
-  // the customer's online recharge, at the bottom of a details page (not only on the accounts page)
-  const onlineBottom = activeCustomer && activeAccountSel ? (
-    <OnlineRechargeBox customer={activeCustomer} readOnly={viewOnlyAdmin} canOnlineAccess={can(user, 'internet.online_access', 'edit')} />
-  ) : null;
-
   // Detail screen back -> account cards
   // back on the list (button or browser back) after a sync changed something: reload it quietly
   useEffect(() => {
@@ -2872,7 +2918,6 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
             onBack={handleCloseSubscriberScreen}
             backLabel={backGoesToList() ? 'Back to list' : 'Back to Accounts'}
             topSlot={accountStrip}
-            bottomSlot={onlineBottom}
             readOnly={ro}
             onOpenRecharge={can(user, 'ott.recharge') ? () => openOttRecharge(ottAcc) : null}
             rechargeHere={!!hubOrigin('ott', ottAcc)}
@@ -2901,6 +2946,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         onRecheck={canAny(user, [['internet.recharge'], ['internet.advance_renewal'], ['internet.bulk_renew'], ['iptv.recharge'], ['ott.recharge'], ['combo.recharge']]) ? (acc) => runRecheck(acc, acc.internet_id ? 'internet' : acc.subscriber_id ? 'ott' : 'iptv') : null}
         onOttRecharge={can(user, 'ott.recharge') ? openOttRecharge : null}
         onOttDeactivate={can(user, 'ott.deactivate') ? deactivateOtt : null}
+        onCancelSubscription={canCancelSub ? openCancelSub : null}
         onVerify={can(user, 'internet.aadhaar') ? (acc) => setVerifyReq(acc) : null}
         onVerifyCustomer={can(user, 'internet.verify') ? (acc) => setVerifyCustReq(acc) : null}
         onBack={handleCloseCustomerOverview}
@@ -2953,7 +2999,6 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           onBack={handleCloseSubscriberScreen}
           backLabel={backGoesToList() ? 'Back to list' : 'Back to Accounts'}
           topSlot={accountStrip}
-          bottomSlot={onlineBottom}
           onOpenRecharge={() => openIptvRecharge(iptvAcc)}
           rechargeHere={!!hubOrigin('iptv', iptvAcc)}
           canRecharge={can(user, 'iptv.recharge')}
@@ -3036,6 +3081,8 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
     const isAccountActive = (activeSubProfile.status || activeSubProfile.status_text || '').toLowerCase() === 'active';
     // admins (super distributor / distributor / sub distributor) only view customers
     const readOnlyViewer = String(user?.role || user?.account_role || '').toLowerCase().replace(/[\s_-]+/g, '') === 'admin';
+    const showOnlineSetting = !limitedStaff && !!activeCustomer?.cust_id;
+    const showBcSetting = !!currentInternetAccount?.bill_cycle_on && can(user, 'internet.bill_cycle');
     const internetTabs = [
       { id: 'basic', label: 'Basic Info', short: 'Basic', icon: 'user' },
       { id: 'online', label: 'Online Session', short: 'Online', icon: 'wifi', color: isOnline ? '#059669' : undefined, disabled: !isOnline || !currentInternetAccount, hint: 'Available while the customer is online' },
@@ -3044,9 +3091,13 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
       { id: 'sessions', label: 'Session History', short: 'Sessions', icon: 'list', disabled: !currentInternetAccount },
       { id: 'auth', label: 'Authentication Logs', short: 'Auth logs', icon: 'shield', disabled: !currentInternetAccount },
       { id: 'onu', label: 'ONU Details', short: 'ONU', icon: 'hard-drive', disabled: !currentInternetAccount },
+      // only for accounts with a TR-069 id at RADIUS (customer_lookup.php)
+      ...(currentInternetAccount?.has_tr069 ? [{ id: 'tr069', label: 'TR069', short: 'TR069', icon: 'cpu' }] : []),
       { id: 'complaints', label: 'Complaints', short: 'Tickets', icon: 'alert-circle', disabled: !currentInternetAccount },
       { id: 'transactions', label: 'Renewal History', short: 'Renewals', icon: 'repeat', disabled: !currentInternetAccount },
       ...(canSeeDocuments ? [{ id: 'documents', label: 'Documents', short: 'Docs', icon: 'file-text' }] : []),
+      // Settings: online recharge (every customer) and bill cycle (operators with bill cycle on)
+      ...(showOnlineSetting || showBcSetting ? [{ id: 'settings', label: 'Settings', short: 'Settings', icon: 'settings', disabled: !currentInternetAccount }] : []),
     ].filter((t) => ( // staff: only the tabs its role allows
       t.id === 'password' ? can(user, 'internet.password', 'view')
         : t.id === 'mac' ? canAny(user, [['internet.mac_binding', 'view'], ['internet.ip_binding', 'view']])
@@ -3060,6 +3111,8 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
 
     return (
       <ScrollView
+        ref={acctScrollRef}
+        onLayout={(e) => setAcctViewH(Math.round(e.nativeEvent.layout.height))}
         style={styles.container}
         contentContainerStyle={[
           styles.content,
@@ -3084,7 +3137,10 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
 
         {accountStrip}
 
-        {/* TOP SUBSCRIBER IDENTITY HEADER CARD */}
+        {/* TOP SUBSCRIBER IDENTITY HEADER CARD: on a PC it stays at the top while the menu and the
+            tab's details scroll below it (the pinned strip has the page colour, so nothing shows through) */}
+        <View onLayout={(e) => setAcctHeadH(Math.round(e.nativeEvent.layout.height))}
+          style={[!isMobile && { backgroundColor: COLORS.bgPrimary, marginHorizontal: -24, paddingHorizontal: 24, paddingTop: 10, marginTop: -10 }, pinHead && { position: 'sticky', top: 0, zIndex: 30 }]}>
         <View style={{ backgroundColor: '#ffffff', borderRadius: 14, padding: isMobile ? 14 : 20, borderWidth: 1, borderColor: 'rgba(0,0,0,0.08)', marginBottom: isMobile ? 12 : 16, flexDirection: isMobile ? 'column' : 'row', justifyContent: 'space-between', alignItems: isMobile ? 'flex-start' : 'center', gap: isMobile ? 12 : 16 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: isMobile ? 12 : 16, maxWidth: '100%' }}>
             {/* PROFILE AVATAR THUMBNAIL */}
@@ -3160,6 +3216,17 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
               </Text>
             </View>
           </View>
+          {/* CANCEL the running subscription: super admin / Super Distributor (also view-only for the rest) */}
+          {canCancelSub && currentInternetAccount && isAccountActive && !currentInternetAccount.open_recharge && !currentInternetAccount.booked_renewal ? (
+            <TouchableOpacity
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#fca5a5', paddingHorizontal: isMobile ? 10 : 14, paddingVertical: isMobile ? 6 : 9, borderRadius: 8 }}
+              onPress={() => openCancelSub('internet', currentInternetAccount)}
+              accessibilityLabel="Cancel subscription"
+            >
+              <Feather name="x-octagon" size={isMobile ? 12 : 14} color="#dc2626" />
+              <Text style={{ fontSize: isMobile ? 12 : 13, fontWeight: '700', color: '#dc2626' }}>Cancel</Text>
+            </TouchableOpacity>
+          ) : null}
           {/* RECHARGE / VERIFY */}
           {readOnlyViewer ? null : (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -3248,9 +3315,10 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           )}
           </View>
         </View>
+        </View>
 
         {/* TABS (vertical on PC, a horizontal scrollable strip on phones) + SELECTED TAB */}
-        <View style={{ flexDirection: isMobile ? 'column' : 'row', gap: isMobile ? 12 : 16, alignItems: isMobile ? 'stretch' : 'flex-start' }}>
+        <View ref={acctBodyRef} style={{ flexDirection: isMobile ? 'column' : 'row', gap: isMobile ? 12 : 16, alignItems: isMobile ? 'stretch' : 'flex-start', minHeight: pinHead ? acctViewH - acctHeadH : undefined /* a short tab keeps the card at the top */ }}>
           {(() => {
             // while Recharge / Change plan is open in the page no tab is selected; a tab closes it
             const flowOpen = flowInline && !!(hubFor || changePlanFor || rechargeReq || comboRechargeFor || comboTriFor || comboOttFor || iptvRechargeReq || ottRechargeReq);
@@ -3260,7 +3328,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                 <TouchableOpacity
                   key={t.id}
                   style={[isMobile ? styles.tabItemSm : styles.tabItem, on && styles.tabItemOn, t.disabled && { opacity: 0.4 }]}
-                  onPress={() => { if (t.disabled) return; if (flowOpen) leaveFlow(); setInternetTab(t.id); }}
+                  onPress={() => { if (t.disabled) return; if (flowOpen) leaveFlow(); openInternetTab(t.id); }}
                   disabled={t.disabled}
                   accessibilityRole="tab"
                   accessibilityState={{ selected: on, disabled: !!t.disabled }}
@@ -3274,9 +3342,12 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
             });
             // phones: a swipeable strip with arrows and a scroll bar; PC: the vertical rail
             return isMobile ? (
-              <ScrollTabs style={[styles.tabRail, { width: '100%' }]} contentContainerStyle={{ padding: 5, gap: 4 }}>{tabButtons}</ScrollTabs>
+              // phones: the whole card is too tall to pin, the options stay at the top instead
+              <View style={Platform.OS === 'web' ? { position: 'sticky', top: 0, zIndex: 30, backgroundColor: COLORS.bgPrimary, paddingVertical: 6, marginVertical: -6 } : null}>
+                <ScrollTabs style={[styles.tabRail, { width: '100%' }]} contentContainerStyle={{ padding: 5, gap: 4 }}>{tabButtons}</ScrollTabs>
+              </View>
             ) : (
-              <ScrollView style={[styles.tabRail, { width: 210, maxHeight: Math.max(260, (winHeight || 700) - 140) }]} contentContainerStyle={{ padding: 6, gap: 4 }} showsVerticalScrollIndicator={false}>
+              <ScrollView style={[styles.tabRail, { width: 210, maxHeight: Math.max(220, pinHead ? acctViewH - acctHeadH - 16 : (winHeight || 700) - 140) }, pinHead ? { position: 'sticky', top: acctHeadH } : null]} contentContainerStyle={{ padding: 6, gap: 4 }} showsVerticalScrollIndicator={false}>
                 {tabButtons}
               </ScrollView>
             );
@@ -3312,6 +3383,21 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           <CustomerTransactionsPanel internetId={currentInternetAccount.internet_id} />
         ) : internetTab === 'onu' && currentInternetAccount ? (
           <CustomerDevicesModal inline visible customer={{ ...currentInternetAccount, full_name: activeSubProfile?.name }} onClose={() => setInternetTab('basic')} />
+        ) : internetTab === 'tr069' && currentInternetAccount?.has_tr069 ? (
+          <InternetTr069Panel internetId={currentInternetAccount.internet_id} username={currentInternetAccount.username} isMobile={isMobile}
+            canWifi={!readOnlyViewer && can(user, 'internet.tr069_wifi')} canWan={!readOnlyViewer && can(user, 'internet.tr069_wan')} />
+        ) : internetTab === 'settings' && currentInternetAccount && (showOnlineSetting || showBcSetting) ? (
+          <>
+            {showOnlineSetting ? (
+              <OnlineRechargeBox asSetting customer={activeCustomer} readOnly={viewOnlyAdmin} canOnlineAccess={can(user, 'internet.online_access', 'edit')}
+                internetId={currentInternetAccount.internet_id} canLogin={can(user, 'internet.customer_login', 'view')} canLoginEdit={can(user, 'internet.customer_login', 'edit')} />
+            ) : null}
+            {/* the account's own bill cycle (per internet account) */}
+            {showBcSetting ? (
+              <InternetSettingsPanel internetId={currentInternetAccount.internet_id} username={currentInternetAccount.username}
+                canEdit={!readOnlyViewer || !!(user?.is_top ?? decodeJwt(user?.token || '')?.is_top)} onChanged={() => fetchCustomerDetails(activeCustomerId, true)} />
+            ) : null}
+          </>
         ) : internetTab === 'documents' && canSeeDocuments ? (
           <DocumentsModal inline visible customer={accountDocsCustomer} onClose={() => setInternetTab('basic')} />
         ) : (
@@ -3471,7 +3557,10 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
             </View>
           </View>
 
-          {/* CARD 3: CONNECTION DETAILS */}
+          {/* CARD 3: DEVICE & TR069 (MAC and TR069 as last read from RADIUS, with Refresh) */}
+          <InternetDeviceCard internetId={currentInternetAccount?.internet_id} isMobile={isMobile} />
+
+          {/* CARD 4: CONNECTION DETAILS */}
           <View style={{ flex: 1, flexBasis: isMobile ? 'auto' : 280, minWidth: isMobile ? 0 : 260, backgroundColor: '#ffffff', borderRadius: 14, padding: isMobile ? 14 : 20, borderWidth: 1, borderColor: 'rgba(0,0,0,0.08)' }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 16, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' }}>
               <Feather name="globe" size={16} color="#000000" />
@@ -3513,6 +3602,25 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
                 <Text style={{ fontSize: 12, color: '#64748b' }}>Subscription</Text>
                 <Text style={{ fontSize: 13, fontWeight: '500', color: '#000000' }}>Prepaid</Text>
               </View>
+
+              {/* bill cycle (only for operators that have it on) */}
+              {currentInternetAccount?.bill_cycle_on ? (() => {
+                const day = parseInt(String(currentInternetAccount.bill_cycle || '').replace(/[^0-9]/g, ''), 10) || 0;
+                const on = Number(currentInternetAccount.enable_bill_cycle) === 1 && day > 0;
+                const th = day % 100 >= 11 && day % 100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[day % 10] || 'th');
+                return (
+                  <>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={{ fontSize: 12, color: '#64748b' }}>Bill Cycle</Text>
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: on ? '#10b981' : '#64748b' }}>{on ? 'Enabled' : 'Disabled'}</Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={{ fontSize: 12, color: '#64748b' }}>Bill Cycle Date</Text>
+                      <Text style={{ fontSize: 13, fontWeight: '600', color: '#000000' }}>{on ? `${day}${th} of every month` : '—'}</Text>
+                    </View>
+                  </>
+                );
+              })() : null}
             </View>
           </View>
         </View>
@@ -3540,7 +3648,6 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
         )}
           </View>
         </View>
-        {onlineBottom}
         {accountActionModals}
       </ScrollView>
     );
@@ -3873,7 +3980,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
             onLinked={() => loadCustomerDataFromApi()}
           />
 
-          {viewMode !== 'iptv' && !isMidDistributor && canAny(user, [['internet.bulk_renew'], ['internet.migrate'], ['internet.bulk_change_package']]) ? (
+          {viewMode !== 'iptv' && !isMidDistributor && canAny(user, [['internet.bulk_renew'], ['internet.migrate'], ['internet.bulk_change_package'], ['internet.bill_cycle']]) ? (
             <TouchableOpacity
               style={[styles.addCustomerHeaderBtn, { backgroundColor: '#1d4ed8' }, !bulkRows.length && { opacity: 0.6 }]}
               onPress={() => (bulkRows.length ? setBulkMenu(true) : toast.info('Tick the customers first (the box at the start of each row).'))}
@@ -3915,6 +4022,7 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
             canMigrate={viewMode !== 'iptv' && isSuperAdmin(user) && can(user, 'internet.migrate')}
             canRenew={viewMode === 'iptv' ? canIptvBulk : can(user, 'internet.bulk_renew')}
             canChangePackage={viewMode !== 'iptv' && isSuperAdmin(user) && can(user, 'internet.bulk_change_package')}
+            canBillCycle={viewMode !== 'iptv' && bulkHasBc && can(user, 'internet.bill_cycle')}
             renewSub={viewMode === 'iptv' ? 'Package and duration' : 'Current or a new package'}
             onClose={() => setBulkMenu(false)}
             onPick={(k) => { setBulkMenu(false); setBulkOp(viewMode === 'iptv' && k === 'recharge' ? 'iptv_recharge' : k); }}
@@ -3927,6 +4035,12 @@ export const CustomerScreen = ({ user, isIptvMode = false, initialFilter = 'all'
           />
           <BulkRechargeModal
             visible={bulkOp === 'recharge'}
+            rows={bulkRows}
+            onClose={() => setBulkOp(null)}
+            onDone={() => { setBulkSel({}); loadCustomerDataFromApi(); }}
+          />
+          <BulkBillCycleModal
+            visible={bulkOp === 'bill_cycle'}
             rows={bulkRows}
             onClose={() => setBulkOp(null)}
             onDone={() => { setBulkSel({}); loadCustomerDataFromApi(); }}

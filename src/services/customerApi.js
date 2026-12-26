@@ -14,11 +14,13 @@ const store = () => {
   }
 };
 
+let memory = null; // the session when the browser keeps no storage (private window)
+
 /** { token, customer } of the logged-in customer, or null. */
 export const getCustomerSession = () => {
   try {
     const raw = store()?.getItem(KEY);
-    const s = raw ? JSON.parse(raw) : null;
+    const s = raw ? JSON.parse(raw) : memory;
     if (!s?.token || isJwtExpired(s.token) || decodeJwt(s.token)?.role !== 'customer') return null;
     return s;
   } catch (e) {
@@ -27,6 +29,7 @@ export const getCustomerSession = () => {
 };
 
 export const saveCustomerSession = (session) => {
+  memory = session || null;
   try {
     if (session) store()?.setItem(KEY, JSON.stringify(session));
     else store()?.removeItem(KEY);
@@ -84,7 +87,7 @@ export const CustomerApi = {
   login: (login, password) => call('customer_login.php', { method: 'POST', body: { login, password }, auth: false }),
   portal: () => call('customer_portal.php'),
   changePassword: (current, next) => call('customer_portal.php', { method: 'POST', body: { action: 'password', current, new: next } }),
-  pay: (planId) => call('pg/customer_pay.php', { method: 'POST', body: { plan_id: planId } }),
+  pay: (planId, amount) => call('pg/customer_pay.php', { method: 'POST', body: { plan_id: planId, amount } }),
   paymentStatus: (ref, payData = null) => (payData
     ? call('pg/customer_pay.php', { method: 'POST', body: { action: 'check', ref, pay_data: payData } })
     : call(`pg/customer_pay.php?ref=${encodeURIComponent(ref)}`)),

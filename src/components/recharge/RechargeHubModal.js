@@ -120,7 +120,7 @@ export const RechargeHubModal = ({ visible, inline = false, onClose, account, on
       return null;
     }
     if (!tv.can_create) {
-      setError('IPTV is not set up for this operator, so an IPTV account cannot be made for this customer.');
+      setError(tv.no_stb_block || 'IPTV is not set up for this operator, so an IPTV account cannot be made for this customer.');
       return null;
     }
     setBusy(kind);
@@ -186,7 +186,9 @@ export const RechargeHubModal = ({ visible, inline = false, onClose, account, on
   // on a combo the IPTV / OTT go with it; otherwise they can be recharged on their own too
   // (Renewal: no OTT - its expiry can't be matched to the internet; Change plan does that)
   const extras = menu ? (renewal && renewal.kind === 'combo' ? [] : (renewal ? ['iptv'] : ['iptv', 'ott']).filter((x) => menu.counts[x] > 0 && may(x))) : [];
-  const list = menu ? (renewal ? extras : Object.keys(KINDS).filter((x) => menu.counts[KINDS[x].count] > 0 && may(x))) : [];
+  // bill cycle (expired): the internet runs to its cycle date - combos with OTT are not offered yet
+  const bcHide = (x) => !!net?.bill_cycle_renewal && (x === 'ott_combo' || x === 'tri_combo');
+  const list = menu ? (renewal ? extras : Object.keys(KINDS).filter((x) => menu.counts[KINDS[x].count] > 0 && may(x) && !bcHide(x))) : [];
   const ottOnCombo = renewal?.kind === 'combo' && (renewal.combo_type === 'ott' || renewal.combo_type === 'iptv_ott');
 
   // renewal of an internet package: every combo of the operator (Internet + IPTV, + OTT, + IPTV + OTT)
@@ -221,7 +223,7 @@ export const RechargeHubModal = ({ visible, inline = false, onClose, account, on
   // IPTV kinds when the customer's only no-STB IPTV is with another internet account: shown off, with why
   // shown only once an IPTV choice is picked (its tile tapped / its plan chosen), not all the time
   const tvOff = (kind) => (KINDS[kind].iptv && tvBlock && !menu?.iptv?.account ? { blockedTap: true } : {});
-  const tvNote = tvWarn && tvBlock && !menu?.iptv?.account ? <NoStbNote withAccount={menu?.iptv?.no_stb_with} /> : null;
+  const tvNote = tvWarn && tvBlock && !menu?.iptv?.account ? <NoStbNote withAccount={menu?.iptv?.no_stb_with} stb={menu?.iptv?.no_stb_box} other={menu?.iptv?.no_stb_other} /> : null;
   const tile = (kind, opts = {}) => {
     const k = KINDS[kind];
     const n = menu.counts[k.count];
@@ -254,6 +256,18 @@ export const RechargeHubModal = ({ visible, inline = false, onClose, account, on
   // the expiry after a renewal of `days` added to the current expiry (date only)
   const expiredPick = !!(renewal && renewal.expired); // expired: its package picked, recharged now from today
   const newExpiryOf = (days) => {
+    const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    if (net?.bill_cycle_renewal && net?.bill_cycle && days) {
+      // bill cycle (as the server, bill_cycle_lib.php): the next cycle date, + the plan's further months
+      const day = Number(net.bill_cycle);
+      const t = new Date();
+      const at = (y, m) => new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
+      let first = at(t.getFullYear(), t.getMonth());
+      if (first.getDate() <= t.getDate()) first = at(t.getFullYear(), t.getMonth() + 1);
+      const months = Math.max(1, Math.round(Number(days) / 30));
+      const e = at(first.getFullYear(), first.getMonth() + months - 1);
+      return `${String(e.getDate()).padStart(2, '0')} ${MON[e.getMonth()]} ${e.getFullYear()} (bill cycle)`;
+    }
     const d = expiredPick ? new Date() : new Date(String(net?.expiration || '').replace(' ', 'T'));
     if (Number.isNaN(d.getTime()) || !days) return '—';
     d.setDate(d.getDate() + Number(days));
@@ -280,7 +294,7 @@ export const RechargeHubModal = ({ visible, inline = false, onClose, account, on
         sub: renewal.kind === 'combo' ? 'Current combo' : (net.sub_plan_name || 'Current sub plan'),
         note: renewal.available === false ? 'Not in the plan list - choose a new package' : null,
       }]) : []),
-    ...renewCombos.filter((c) => may(COMBO_KIND[c.combo_type] || 'iptv_combo')).map((c) => {
+    ...renewCombos.filter((c) => may(COMBO_KIND[c.combo_type] || 'iptv_combo') && !bcHide(COMBO_KIND[c.combo_type] || 'iptv_combo')).map((c) => {
       const kind = COMBO_KIND[c.combo_type] || 'iptv_combo';
       const curCombo = renewCombos.find((x) => x.current);
       const sameFamily = !!(renewal.kind === 'combo' && curCombo && c.plan === curCombo.plan);
@@ -401,6 +415,16 @@ export const RechargeHubModal = ({ visible, inline = false, onClose, account, on
   const [diffMode, setDiffMode] = useState('schedule');
   useEffect(() => { setDiffMode('schedule'); }, [selKey]);
   const otherPkg = internetHere && (renewal?.available === false || !!selOpt.otherPackage);
+  // bill cycle (expired): the server's amount and expiry for this sub plan (bill_cycle.php?quote)
+  const [bcQuote, setBcQuote] = useState(null);
+  const bcSub = internetHere && expiredPick && net?.bill_cycle_renewal ? (selOpt.subPlanId || net.subplan_id) : null;
+  useEffect(() => {
+    setBcQuote(null);
+    if (!bcSub || !net?.internet_id) return undefined;
+    let live = true;
+    OneBssApi.getBillCycleQuote(net.internet_id, bcSub).then((r) => { if (live && r?.ok && r.data?.applies) setBcQuote(r.data); }).catch(() => {});
+    return () => { live = false; };
+  }, [bcSub, net?.internet_id]); // eslint-disable-line react-hooks/exhaustive-deps
   const changeNow = otherPkg && diffMode === 'change' && !!onChangePlan && canChangePlanHere;
   const scheduledRenewal = otherPkg && !changeNow;
   const cpSel = selOpt && (changeNow || selOpt.viaChangePlan) ? cpOf(selOpt) : null;
@@ -410,12 +434,12 @@ export const RechargeHubModal = ({ visible, inline = false, onClose, account, on
     const planId = selOpt.planId || net.package_id;
     const subPlanId = selOpt.subPlanId || net.subplan_id;
     const when = formatApiDate(net.expiration);
-    const price = selOpt.price !== undefined ? `₹${Number(selOpt.price).toFixed(2)}` : '—';
+    const price = bcQuote && bcQuote.amount !== null ? `₹${Number(bcQuote.amount).toFixed(2)}` : selOpt.price !== undefined ? `₹${Number(selOpt.price).toFixed(2)}` : '—';
     const ok = await confirmDialog({
       title: scheduledRenewal ? 'Schedule this renewal?' : 'Renew this internet account?',
       description: scheduledRenewal ? null : 'The amount is debited from the wallet as soon as you continue.',
-      lines: [['Account', net.username || `Internet #${net.internet_id}`], ['Plan', `${selOpt.plan} · ${selOpt.sub}`], ['Starts', `after ${when}`],
-        ...(selOpt.validity ? [['New expiry', newExpiryOf(selOpt.validity)]] : []), ['Amount', price]],
+      lines: [['Account', net.username || `Internet #${net.internet_id}`], ['Plan', `${selOpt.plan} · ${selOpt.sub}`], ['Starts', expiredPick ? 'today' : `after ${when}`],
+        ...(bcQuote ? [['Bill cycle', bcQuote.note], ['New expiry', formatApiDate(bcQuote.end)]] : selOpt.validity ? [['New expiry', newExpiryOf(selOpt.validity)]] : []), ['Amount', price]],
       notes: null,
       altLabel: null,
       confirmLabel: scheduledRenewal ? 'Schedule renewal' : 'Yes, renew',
@@ -518,13 +542,19 @@ export const RechargeHubModal = ({ visible, inline = false, onClose, account, on
                 <View style={st.line}><Text style={st.lineLabel}>Sub plan</Text><Text style={st.lineAmt}>{selOpt.sub}</Text></View>
                 <View style={st.line}><Text style={st.lineLabel}>Type</Text><Text style={st.lineAmt}>{KINDS[selOpt.kind].label}</Text></View>
                 {needsNewOf(selOpt.kind) && !selOpt.blocked ? <Text style={st.muted}>A new {needsNewOf(selOpt.kind)} account will be made.</Text> : null}
-                {selOpt.blocked ? <NoStbNote withAccount={menu?.iptv?.no_stb_with} /> : null}
+                {selOpt.blocked ? <NoStbNote withAccount={menu?.iptv?.no_stb_with} stb={menu?.iptv?.no_stb_box} other={menu?.iptv?.no_stb_other} /> : null}
                 {/* the plan's own price; a plan change shows what is taken off and what is paid */}
                 {cpSel ? (
                   <>
                     <View style={st.line}><Text style={st.lineLabel}>Price</Text><Text style={st.lineAmt}>₹{Number(cpSel.price).toFixed(2)}</Text></View>
                     <View style={st.line}><Text style={st.lineLabel}>Unused{cpCur?.days_left !== undefined ? ` (${cpCur.days_left} days)` : ''}</Text><Text style={[st.lineAmt, { color: '#0f766e' }]}>- ₹{Number(cpSel.credit || 0).toFixed(2)}</Text></View>
                     <View style={[st.line, st.totalLine]}><Text style={st.totalLabel}>To pay</Text><Text style={st.totalAmt}>₹{Number(cpSel.charge).toFixed(2)}</Text></View>
+                  </>
+                ) : bcQuote && !selOpt.blocked ? (
+                  <>
+                    <View style={st.line}><Text style={st.lineLabel}>Bill cycle</Text><Text style={[st.lineAmt, { color: '#1d4ed8' }]} numberOfLines={3}>{bcQuote.note}</Text></View>
+                    {bcQuote.mode === 'prorated' ? <View style={st.line}><Text style={st.lineLabel}>Full price</Text><Text style={st.lineAmt}>₹{Number(bcQuote.full_price).toFixed(2)}</Text></View> : null}
+                    <View style={[st.line, st.totalLine]}><Text style={st.totalLabel}>To pay</Text><Text style={st.totalAmt}>₹{Number(bcQuote.amount ?? selOpt.price).toFixed(2)}</Text></View>
                   </>
                 ) : selOpt.price !== undefined && !selOpt.blocked ? (
                   <View style={[st.line, st.totalLine]}><Text style={st.totalLabel}>{selOpt.kind === 'internet' ? 'Price' : 'Combo price'}</Text><Text style={st.totalAmt}>₹{Number(selOpt.price).toFixed(2)}</Text></View>
@@ -533,6 +563,7 @@ export const RechargeHubModal = ({ visible, inline = false, onClose, account, on
                   // the date it runs till after this recharge
                   if (selOpt.blocked || isAcct || !selOpt.validity) return null;
                   if (changeNow || selOpt.viaChangePlan) return cpSel ? <NewExpiryRow value={addDays(null, cpSel.validity || selOpt.validity)} note="Starts today" /> : null;
+                  if (internetHere && bcQuote) return <NewExpiryRow value={bcQuote.end} note="Bill cycle date" />;
                   if (internetHere) return <NewExpiryRow value={addDays(expiredPick ? null : net.expiration, selOpt.validity)} note={expiredPick ? 'Starts today' : `After ${formatApiDate(net.expiration)}`} />;
                   return null;
                 })()}
@@ -593,7 +624,7 @@ export const RechargeHubModal = ({ visible, inline = false, onClose, account, on
         )}
       </View>
       {comboHere ? (
-        tvId ? renderCombo({ iptvId: tvId, comboId: selOpt.comboId, onClose }) : (
+        tvId ? renderCombo({ iptvId: tvId, comboId: selOpt.comboId, onClose }) : tvBlock && !menu.iptv.free.length ? <NoStbNote withAccount={menu.iptv.no_stb_with} stb={menu.iptv.no_stb_box} other={menu.iptv.no_stb_other} /> : (
           <View style={[st.box, { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }]}>
             <Feather name="tv" size={16} color="#7c3aed" />
             <Text style={[st.muted, { flex: 1, minWidth: 220 }]}>

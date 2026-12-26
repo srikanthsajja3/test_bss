@@ -2,15 +2,19 @@
 // The operator chooses: type -> account(s) -> package -> the price the customer pays.
 // Online recharge is set per account; a customer with several accounts gets one setting per account.
 //
+// The package the account has now is chosen by itself. The first time, the customer's login password is
+// asked too (the portal password, or a new one).
+//
 // Props: visible, onClose, custId, state ({ accounts, plans } from getOnlinePlans), editing (a plan or null),
 //        onSaved(newState)
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, ScrollView } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { OneBssApi } from '../services/oneBssApi';
 import { ModalShell, Btn, Note } from './internet/shared';
 import { SafeSelect } from './SafeSelect';
 import { toast } from './toast/toast';
+import { CustomerPasswordChoice, passwordChoiceReady, savePasswordChoice } from './CustomerPasswordChoice';
 
 const ACCENT = '#10b981';
 export const ONLINE_TYPES = [
@@ -37,7 +41,7 @@ const Field = ({ n, label, done, children }) => (
 );
 const money = (v) => `₹${Number(v || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
-export const OnlineRechargeSetupModal = ({ visible, onClose, custId, state, editing, onSaved }) => {
+export const OnlineRechargeSetupModal = ({ visible, onClose, custId, state, editing, onSaved, internetId = null, askLogin = false }) => {
   const accounts = state?.accounts || { internet: [], iptv: [], ott: [] };
   const [kind, setKind] = useState(''); // internet | iptv | ott | combo
   const [picked, setPicked] = useState({});
@@ -47,17 +51,23 @@ export const OnlineRechargeSetupModal = ({ visible, onClose, custId, state, edit
   const [refId, setRefId] = useState(null);
   const [price, setPrice] = useState('');
   const [saving, setSaving] = useState(false);
+  const [login, setLogin] = useState(null); // the customer's login (customer_login_admin.php)
+  const [choice, setChoice] = useState({ mode: 'portal', internetId: null, password: '' });
 
   const opOf = (k, id) => (accounts[k] || []).find((a) => String(a.id) === String(id))?.partner_id;
-  const sameOp = (k) => (accounts.internet || []).some((a) => (accounts[k] || []).some((b) => b.partner_id === a.partner_id));
+  // a combo: with an IPTV / OTT account that is free, or already with this internet account
+  const fits = (o, net) => o.partner_id === net.partner_id && (!o.with_internet_id || o.with_internet_id === net.id);
+  const sameOp = (k) => (accounts.internet || []).some((a) => (accounts[k] || []).some((b) => fits(b, a)));
+  const free = (k) => (accounts[k] || []).filter((a) => !a.with_internet_id);
   const KINDS = [
     { value: 'internet', label: 'Internet', ok: (accounts.internet || []).length > 0 },
-    { value: 'iptv', label: 'IPTV', ok: (accounts.iptv || []).length > 0 },
-    { value: 'ott', label: 'OTT', ok: (accounts.ott || []).length > 0 },
+    { value: 'iptv', label: 'IPTV', ok: free('iptv').length > 0 },
+    { value: 'ott', label: 'OTT', ok: free('ott').length > 0 },
     { value: 'combo', label: 'Combo (Internet + IPTV / OTT / IPTV + OTT)', ok: sameOp('iptv') || sameOp('ott') },
   ];
   const isCombo = kind === 'combo';
   const mainKind = isCombo ? 'internet' : kind;
+  const mainList = mainKind === 'internet' ? (accounts.internet || []) : mainKind ? (editing ? accounts[mainKind] || [] : free(mainKind)) : [];
 
   useEffect(() => {
     if (!visible) return;
@@ -76,12 +86,28 @@ export const OnlineRechargeSetupModal = ({ visible, onClose, custId, state, edit
     }
   }, [visible, editing?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // no login yet: the password is asked here
+  useEffect(() => {
+    setLogin(null);
+    if (!visible || editing || !askLogin || !custId) return undefined;
+    let alive = true;
+    OneBssApi.getCustomerLogin(custId).then((res) => {
+      if (!alive || !res.ok || !res.data?.data) return;
+      const d = res.data.data;
+      setLogin(d);
+      const first = (d.portal_accounts || []).find((a) => a.internet_id === Number(internetId)) || (d.portal_accounts || [])[0];
+      setChoice({ mode: first ? 'portal' : 'new', internetId: first?.internet_id || null, password: '' });
+    });
+    return () => { alive = false; };
+  }, [visible, editing?.id, custId, askLogin]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // one account of the kind: pick it
   useEffect(() => {
     if (!mainKind || editing) return;
-    const list = accounts[mainKind] || [];
-    setPicked((o) => (list.some((a) => a.id === o[mainKind]) ? o : { [mainKind]: list.length === 1 ? list[0].id : null }));
-  }, [kind]); // eslint-disable-line react-hooks/exhaustive-deps
+    // the only one, or the internet account whose page is open
+    const open = mainKind === 'internet' ? mainList.find((a) => a.id === Number(internetId)) : null;
+    setPicked((o) => (mainList.some((a) => a.id === o[mainKind]) ? o : { [mainKind]: open?.id || (mainList.length === 1 ? mainList[0].id : null) }));
+  }, [kind, visible]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const operatorId = mainKind ? opOf(mainKind, picked[mainKind]) : null;
 
@@ -97,37 +123,57 @@ export const OnlineRechargeSetupModal = ({ visible, onClose, custId, state, edit
         list = list.filter((p) => comboOthers(p.combo_type).every((k) => (accounts[k] || []).some((a) => a.partner_id === operatorId)));
       }
       setPackages(list);
-      const cur = list.find((p) => p.ref_id === refId);
-      if (cur) setPlan(cur.plan); else { setRefId(null); setPlan(''); }
     });
   }, [visible, kind, operatorId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the account's package: its online setting when it has one, else the package it has now
+  const mainAcc = mainList.find((a) => a.id === picked[mainKind]) || null;
+  const already = !editing && mainAcc ? (state?.plans || []).find((p) => p[`${mainKind}_id`] === mainAcc.id && p.type.startsWith('internet_') === isCombo) : null;
+  const nowRef = mainAcc ? (isCombo ? mainAcc.combo_ref : mainAcc.current_ref) : 0;
+  const nowName = mainAcc ? (isCombo ? mainAcc.combo_name : mainAcc.current_name) : '';
+  useEffect(() => {
+    if (!packages || !mainAcc) return;
+    const want = editing ? editing.ref_id : already?.ref_id || nowRef;
+    const cur = packages.find((p) => p.ref_id === want);
+    setRefId(cur ? cur.ref_id : null);
+    setPlan(cur ? cur.plan : '');
+    if (!editing) setPrice(already && cur ? String(already.customer_price) : '');
+  }, [packages, mainAcc?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pkg = useMemo(() => (packages || []).find((p) => p.ref_id === refId) || null, [packages, refId]);
   const plans = useMemo(() => [...new Set((packages || []).map((p) => p.plan))], [packages]);
   const subs = useMemo(() => (packages || []).filter((p) => p.plan === plan), [packages, plan]);
   // the other account(s) of the combo: IPTV, OTT, or both (Internet + IPTV + OTT)
   const otherKinds = isCombo && pkg ? comboOthers(pkg.combo_type) : [];
-  const otherListOf = (k) => (accounts[k] || []).filter((a) => a.partner_id === operatorId);
+  const otherListOf = (k) => (mainAcc ? (accounts[k] || []).filter((a) => fits(a, mainAcc)) : []);
   useEffect(() => {
-    if (!otherKinds.length || editing) return;
+    if (!otherKinds.length) return;
     setPicked((o) => {
       const next = { internet: o.internet };
       otherKinds.forEach((k) => {
         const list = otherListOf(k);
-        next[k] = list.some((a) => a.id === o[k]) ? o[k] : list.length === 1 ? list[0].id : null;
+        const mine = list.find((a) => a.with_internet_id === o.internet); // the one bound to this internet
+        next[k] = list.some((a) => a.id === o[k]) ? o[k] : mine ? mine.id : list.length === 1 ? list[0].id : null;
       });
       return next;
     });
-  }, [otherKinds.join(','), refId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [otherKinds.join(','), refId, mainAcc?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const ready = !!pkg && !!picked[mainKind] && otherKinds.every((k) => !!picked[k]);
+  const ready = !!pkg && !!mainAcc && otherKinds.every((k) => otherListOf(k).some((a) => a.id === picked[k]));
+  const needLogin = !!login && !login.login?.exists && login.can_edit;
   const priceNum = Number(price);
   const priceBad = price !== '' && pkg && !(priceNum > pkg.operator_price);
   const type = isCombo ? pkg?.combo_type : kind;
 
   const save = async () => {
     if (!ready || priceBad || price === '') return;
+    if (needLogin && !passwordChoiceReady(choice)) return;
     setSaving(true);
+    if (needLogin) { // first the login: when it can't be saved nothing is turned on
+      const r = await savePasswordChoice(custId, choice);
+      if (!r.ok || r.data?.success === false) { setSaving(false); toast.error(r.data?.message || 'Could not save the customer password'); return; }
+      setLogin(r.data.data);
+    }
     const res = await OneBssApi.saveOnlinePlan({
       cust_id: custId, type, ref_id: refId, customer_price: priceNum,
       internet_id: picked.internet || null, iptv_id: picked.iptv || null, ott_id: picked.ott || null,
@@ -144,6 +190,13 @@ export const OnlineRechargeSetupModal = ({ visible, onClose, custId, state, edit
     return { value: String(a.id), label: `${a.label} · ${a.partner_name}${busy ? ' (replaces its online setting)' : ''}` };
   });
   const ACC_LABEL = { internet: 'Internet account', iptv: 'IPTV account (STB)', ott: 'OTT account' };
+  // why no STB / OTT account can be chosen for this internet account
+  const otherNote = (k) => {
+    const what = k === 'ott' ? 'OTT account' : 'STB';
+    const taken = (accounts[k] || []).find((a) => a.partner_id === operatorId);
+    const net = taken ? (accounts.internet || []).find((a) => a.id === taken.with_internet_id) : null;
+    return taken ? `${taken.label} is with internet ${net ? net.label : `#${taken.with_internet_id}`}. Choose that internet account, or unbind the ${what} first.` : `The customer has no ${k === 'ott' ? 'OTT' : 'IPTV'} account with this operator.`;
+  };
   let n = 1;
 
   return (
@@ -158,11 +211,11 @@ export const OnlineRechargeSetupModal = ({ visible, onClose, custId, state, edit
       footer={(
         <>
           <Btn label="Cancel" kind="ghost" onPress={onClose} disabled={saving} />
-          <Btn label={saving ? 'Saving…' : editing ? 'Save' : 'Turn on'} icon="check" onPress={save} loading={saving} disabled={!ready || price === '' || priceBad || saving} />
+          <Btn label={saving ? 'Saving…' : editing ? 'Save' : 'Turn on'} icon="check" onPress={save} loading={saving} disabled={!ready || price === '' || priceBad || saving || (needLogin && !passwordChoiceReady(choice))} />
         </>
       )}
     >
-      <ScrollView style={{ maxHeight: 560 }} contentContainerStyle={{ gap: 16, paddingBottom: 4 }}>
+      <View style={{ gap: 16, paddingBottom: 4 }}>
         <Field n={n++} label="What can the customer recharge online?" done={!!kind}>
           <SafeSelect value={kind} title="Recharge type" placeholder="Choose the type" disabled={!!editing}
             options={KINDS.filter((k) => k.ok).map(({ value, label }) => ({ value, label }))}
@@ -173,7 +226,9 @@ export const OnlineRechargeSetupModal = ({ visible, onClose, custId, state, edit
         {mainKind ? (
           <Field n={n++} label={ACC_LABEL[mainKind]} done={!!picked[mainKind]}>
             <SafeSelect value={picked[mainKind] ? String(picked[mainKind]) : ''} title={ACC_LABEL[mainKind]} placeholder="Choose the account" disabled={!!editing}
-              options={accOptions(mainKind)} onChange={(v) => { setPicked({ [mainKind]: Number(v) }); }} />
+              options={accOptions(mainKind, mainList)} onChange={(v) => { setPicked({ [mainKind]: Number(v) }); }} />
+            {mainAcc && nowName ? <Text style={s.now}>{isCombo ? 'Last combo' : 'Package now'}: <Text style={{ fontWeight: '800', color: '#0f172a' }}>{nowName}</Text></Text> : null}
+            {mainAcc && packages && packages.length && nowRef && !packages.some((p) => p.ref_id === nowRef) ? <Text style={[s.now, { color: '#b45309' }]}>This {isCombo ? 'combo' : 'package'} is not in the operator's list now. Choose another one.</Text> : null}
           </Field>
         ) : null}
 
@@ -218,9 +273,9 @@ export const OnlineRechargeSetupModal = ({ visible, onClose, custId, state, edit
           return (
             <Field key={otherKind} n={n++} label={ACC_LABEL[otherKind]} done={!!picked[otherKind]}>
               {otherList.length ? (
-                <SafeSelect value={picked[otherKind] ? String(picked[otherKind]) : ''} title={ACC_LABEL[otherKind]} placeholder="Choose the account" disabled={!!editing}
+                <SafeSelect value={picked[otherKind] ? String(picked[otherKind]) : ''} title={ACC_LABEL[otherKind]} placeholder="Choose the account"
                   options={accOptions(otherKind, otherList)} onChange={(v) => setPicked((o) => ({ ...o, [otherKind]: Number(v) }))} />
-              ) : <Note text={`The customer has no ${otherKind === 'ott' ? 'OTT' : 'IPTV'} account with this operator.`} />}
+              ) : <Note tone="warn" text={otherNote(otherKind)} />}
             </Field>
           );
         })}
@@ -228,10 +283,18 @@ export const OnlineRechargeSetupModal = ({ visible, onClose, custId, state, edit
         {pkg ? (
           <View style={s.summary}>
             <Text style={s.sumName}>{pkg.name}</Text>
-            <Text style={s.sumSub}>{[pkg.detail, pkg.validity_days ? `${pkg.validity_days} days` : null].filter(Boolean).join(' · ')}</Text>
+            <Text style={s.sumSub}>{[pkg.detail, pkg.validity_days && !new RegExp(`\\b${pkg.validity_days} days`, 'i').test(pkg.detail || '') ? `${pkg.validity_days} days` : null].filter(Boolean).join(' · ')}</Text>
             <Text style={s.sumOp}>Operator price <Text style={{ fontWeight: '800', color: '#0f172a' }}>{money(pkg.operator_price)}</Text></Text>
           </View>
         ) : null}
+
+        {ready && needLogin ? (
+          <Field n={n++} label="Password for the customer's login" done={passwordChoiceReady(choice)}>
+            <CustomerPasswordChoice value={choice} onChange={setChoice} accounts={login.portal_accounts || []} />
+            <Text style={s.hint}>The customer logs in with the mobile number or internet username. You can change this later in Settings.</Text>
+          </Field>
+        ) : null}
+        {ready && login && !login.login?.exists && !login.can_edit ? <Note text="This customer has accounts with another operator too. The super admin gives the login." /> : null}
 
         {ready ? (
           <Field n={n++} label="Customer price" done={price !== '' && !priceBad}>
@@ -247,7 +310,8 @@ export const OnlineRechargeSetupModal = ({ visible, onClose, custId, state, edit
             </Text>
           </Field>
         ) : null}
-      </ScrollView>
+
+      </View>
     </ModalShell>
   );
 };
@@ -274,6 +338,7 @@ const s = StyleSheet.create({
   priceBox: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 10, paddingHorizontal: 12, height: 44, maxWidth: 220, backgroundColor: '#fff' },
   rupee: { fontSize: 16, fontWeight: '800', color: '#475569' },
   priceIn: { flex: 1, fontSize: 16, fontWeight: '800', color: '#0f172a', outlineStyle: 'none' },
+  now: { fontSize: 12, color: '#64748b', marginTop: 6 },
   hint: { fontSize: 12, color: '#64748b', marginTop: 6 },
   summary: { marginLeft: 32, padding: 12, borderRadius: 10, backgroundColor: '#f0fdf4', borderWidth: 1, borderColor: '#bbf7d0' },
   sumName: { fontSize: 13.5, fontWeight: '800', color: '#0f172a' },

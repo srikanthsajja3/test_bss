@@ -31,8 +31,9 @@ const STATE_TONE = {
   expired: ['#64748b', '#f1f5f9'],
   initiated: ['#64748b', '#f1f5f9'],
   review: ['#b45309', '#fef3c7'],
+  recharge_cancelled: ['#64748b', '#f1f5f9'],
 };
-const FINAL = ['recharged', 'recharge_failed', 'failed', 'expired', 'review'];
+const FINAL = ['recharged', 'recharge_failed', 'recharge_cancelled', 'failed', 'expired', 'review'];
 
 const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const dateText = (d) => {
@@ -138,13 +139,13 @@ export const CustomerPortalScreen = ({ onLogout }) => {
   const check = useCallback(async (ref, payData = null) => {
     setResult({ ref, payment: null, checking: true });
     let last = null;
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < 20; i += 1) {
       if (i > 0) await sleep(3500);
       const res = await CustomerApi.paymentStatus(ref, i === 0 ? payData : null);
       if (!res.ok) { last = { error: res.data.message }; if (res.status === 404 || res.status === 401) break; continue; }
       last = { payment: res.data.payment };
       setResult({ ref, payment: res.data.payment, checking: true });
-      if (FINAL.includes(res.data.payment.state) || (res.data.payment.state === 'initiated' && i >= 2)) break;
+      if (FINAL.includes(res.data.payment.state) || (res.data.payment.state === 'initiated' && i >= 4)) break;
     }
     remember('');
     setResult({ ref, payment: last?.payment || null, error: last?.error || null, checking: false });
@@ -158,7 +159,7 @@ export const CustomerPortalScreen = ({ onLogout }) => {
       const m = String(window.location.hash || '').match(/cpay=([^&]+)/);
       if (m) {
         ref = decodeURIComponent(m[1]);
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#customer`);
       }
     } catch (e) {}
     if (!ref) ref = pendingRef();
@@ -170,12 +171,20 @@ export const CustomerPortalScreen = ({ onLogout }) => {
   const pay = async () => {
     if (!confirm) return;
     setStarting(true);
-    const res = await CustomerApi.pay(confirm.id);
-    if (!res.ok) { setStarting(false); toast.error(res.data.message || 'Could not start the payment.'); return; }
+    const res = await CustomerApi.pay(confirm.id, confirm.price);
+    if (!res.ok) {
+      setStarting(false);
+      toast.error(res.data.message || 'Could not start the payment.');
+      if (res.data.price_changed) setConfirm((x) => (x ? { ...x, price: res.data.amount } : x));
+      else setConfirm(null);
+      load();
+      return;
+    }
     const d = res.data;
     remember(d.ref);
     if (d.gateway === 'payu') { redirectToPayU(d.payment_url, d.fields); return; }
     if (d.gateway === 'hdfc') { redirectToHdfc(d.payment_url); return; }
+    if (d.gateway === 'easebuzz') { window.location.assign(d.payment_url); return; }
     // Razorpay: a popup on this page
     setStarting(false);
     setConfirm(null);
@@ -245,11 +254,12 @@ export const CustomerPortalScreen = ({ onLogout }) => {
                       <Text style={st.offerPlan} numberOfLines={2}>{r.plan}</Text>
                       {r.sub ? <Text style={st.offerSub} numberOfLines={2}>{r.sub}</Text> : null}
                       <AccountChips accounts={r.accounts} />
+                      {r.available && r.note ? <Text style={st.offerSub}>{r.note}{r.full_price ? ` · full price ${money(r.full_price)}` : ''}</Text> : null}
                       {!r.available ? <Text style={st.reason}>{r.reason}</Text> : null}
                     </View>
                     <View style={st.offerRight}>
                       <Text style={st.price}>{money(r.price)}</Text>
-                      <Text style={st.days}>{r.validity_days ? `${r.validity_days} days` : ''}</Text>
+                      <Text style={st.days}>{r.ends ? `till ${dateText(r.ends)}` : r.validity_days ? `${r.validity_days} days` : ''}</Text>
                       <TouchableOpacity style={[st.payBtn, !r.available && st.payBtnOff]} disabled={!r.available} onPress={() => setConfirm(r)}>
                         <Feather name="credit-card" size={14} color="#fff" />
                         <Text style={st.payBtnText}>Pay now</Text>
@@ -323,8 +333,14 @@ export const CustomerPortalScreen = ({ onLogout }) => {
             <Text style={st.offerType}>{confirm.type_label}</Text>
             <Text style={st.offerPlan}>{confirm.plan}</Text>
             {confirm.sub ? <Text style={st.offerSub}>{confirm.sub}</Text> : null}
+            {confirm.note ? <Text style={st.offerSub}>{confirm.note}</Text> : null}
             <AccountChips accounts={confirm.accounts} />
             <View style={st.totalRow}><Text style={st.totalLbl}>Amount</Text><Text style={st.price}>{money(confirm.price)}</Text></View>
+            {(() => {
+              // still running: say that this comes after it, so nobody pays twice by mistake
+              const till = confirm.accounts.map((a) => data.accounts.find((x) => x.kind === a.kind && x.id === a.id)).filter((x) => x && x.active).map((x) => x.expiry).sort()[0];
+              return till ? <Note tone="warn" text={`You are already recharged till ${dateText(till)}. This payment is for the days after that.`} /> : null;
+            })()}
             <Text style={st.muted}>You pay securely on the payment page. Your account is recharged as soon as the payment is confirmed.</Text>
           </View>
         ) : null}

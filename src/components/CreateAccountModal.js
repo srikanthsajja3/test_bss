@@ -1,3 +1,4 @@
+import { BillCycleForm } from './partners/BillCycleTile';
 import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TextInput, TouchableOpacity, ScrollView, useWindowDimensions, ActivityIndicator, Platform } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
@@ -29,6 +30,8 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
 
   const [role, setRole] = useState('admin');
   const isOperatorRole = role !== 'admin';
+  // operator: its bill cycle (dates, entire month / pro-rated) - bill_cycle_lib.php
+  const [billCycle, setBillCycle] = useState({ enabled: false, days: [], mode: 'entire' });
   // Where the new partner goes: its level and its parent ('' = directly under the super admin)
   const [levelType, setLevelType] = useState('sd');
   const [parentSel, setParentSel] = useState(parentId ? String(parentId) : '');
@@ -382,7 +385,9 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
       return true;
     }
     setTokenCheck({ status: 'checking', message: '' });
-    const res = await OneBssApi.checkInternetToken(token);
+    const res = await OneBssApi.checkInternetToken(token, null, internetPartnerId.trim()
+      ? { internet_base_url: internetBaseUrl.trim(), internet_partner_id: internetPartnerId.trim(), internet_branch_id: pickedBranchIds.join(',') }
+      : null);
     if (!res.ok) {
       setTokenCheck({ status: 'error', message: res.data?.message || 'Could not check the token' });
       return true; // the server checks again when saving
@@ -391,11 +396,23 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
       setTokenCheck({ status: 'taken', message: res.data.message || 'Already assigned to another operator' });
       return false;
     }
-    setTokenCheck({ status: 'ok', message: '' });
+    setTokenCheck({ status: 'ok', message: res.data.shared_ok ? (res.data.message || 'Shared with another operator — the branches don\'t overlap') : '' });
     return true;
   };
 
+  // the token answer depends on the RADIUS partner + branches: check again when they change
+  useEffect(() => {
+    if (!visible || !internetToken.trim()) return undefined;
+    const t = setTimeout(() => { checkTokenFree(internetToken); }, 400);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [internetPartnerId, pickedBranchIds.join(',')]);
+
   const handleSubmit = async () => {
+    if (isOperatorRole && billCycle.enabled && !billCycle.days.length) {
+      toast.error('Bill cycle: choose at least one date, or turn it off');
+      return;
+    }
     if (!partnerName.trim()) {
       toast.error('Please enter Partner / Operator Name');
       return;
@@ -421,6 +438,10 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
       return;
     }
     // empty = the default partner password (set by the server); usernames get "pol_" there too
+    if (!password.trim() && defaultPw.state !== 'ok') {
+      toast.error('The default partner password is not set on the server, so this login can\'t be created. Set ONEBSS_DEFAULT_PARTNER_PASSWORD in onebss-secrets.php, then reopen this form.');
+      return;
+    }
     if (password.trim() && password.trim().length < 8) {
       toast.error('Password must be at least 8 characters');
       return;
@@ -434,9 +455,10 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
         toast.error('Please select the RADIUS partner and at least one branch');
         return;
       }
-      const free = tokenCheck.status === 'ok' ? true : tokenCheck.status === 'taken' ? false : await checkTokenFree(internetToken);
+      // checked again with the branches picked (one RADIUS partner may be shared by branch)
+      const free = await checkTokenFree(internetToken);
       if (!free) {
-        toast.error('This RADIUS token is already assigned to another operator. Use the operator\'s own token.');
+        toast.error('This RADIUS token / partner can\'t be used with these branches — see the note under the token.');
         return;
       }
       if (iptvKey.trim() && !(Number(iptvOperatorId) > 0)) {
@@ -476,6 +498,7 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
               ? { iptv_mapping: { iptv_base_url: iptvBaseUrl.trim(), iptv_key: iptvKey.trim(), iptv_operator_id: Number(iptvOperatorId) || 0 } }
               : {}),
             ...(ottFranchiseId.trim() ? { ott_mapping: { franchise_id: ottFranchiseId.trim() } } : {}),
+            ...(billCycle.enabled ? { bill_cycle: billCycle } : {}),
           }
         : {}),
     };
@@ -751,7 +774,9 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
               {tokenCheck.status === 'checking' ? (
                 <Text style={{ fontSize: 12, color: COLORS.textMuted, marginTop: 4 }}>Checking the token…</Text>
               ) : tokenCheck.status === 'taken' ? (
-                <Text style={{ fontSize: 12, color: '#dc2626', fontWeight: '700', marginTop: 4 }}>✕ {tokenCheck.message}. Each operator needs its own token.</Text>
+                <Text style={{ fontSize: 12, color: '#dc2626', fontWeight: '700', marginTop: 4 }}>✕ {tokenCheck.message}</Text>
+              ) : tokenCheck.status === 'ok' && tokenCheck.message ? (
+                <Text style={{ fontSize: 12, color: '#b45309', fontWeight: '700', marginTop: 4 }}>⚠ {tokenCheck.message}</Text>
               ) : tokenCheck.status === 'ok' ? (
                 <Text style={{ fontSize: 12, color: '#059669', fontWeight: '700', marginTop: 4 }}>✓ Token not used by any other operator</Text>
               ) : null}
@@ -1045,6 +1070,14 @@ export const CreateAccountModal = ({ visible, onClose, initialRole = 'operator',
             />
           </View>
           <Text style={styles.manualModeHelpText}>OTT packages are synced and priced from the partner page (OTT Plans) after creating the account.</Text>
+        </View>
+        ) : null}
+
+        {/* Section 6: Bill cycle (operators only) */}
+        {isOperatorRole ? (
+        <View style={styles.sectionCard}>
+          <Text style={styles.sectionCardTitle}>6. BILL CYCLE (OPTIONAL)</Text>
+          <BillCycleForm value={billCycle} onChange={setBillCycle} />
         </View>
         ) : null}
 

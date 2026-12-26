@@ -221,6 +221,8 @@ import { CreateAccountModal } from '../components/CreateAccountModal';
 import { PartnerMoveModal } from '../components/partners/PartnerMoveModal';
 import { RadiusBranchesModal, radiusBranchCount } from '../components/partners/RadiusBranchesModal';
 import { PgGatewaysModal, pgGatewaysHint } from '../components/partners/PgGatewaysModal';
+import { OperatorSplitModal } from '../components/partners/EasebuzzSplit';
+import { BillCycleTile } from '../components/partners/BillCycleTile';
 import { ProviderWalletSyncPanel } from '../components/ProviderWalletSyncPanel';
 import { can, canAny, canBulk, canAnyBulk, tabAllowed, packagesHome } from '../services/staffAccess';
 import { SearchSelect } from '../components/internet/shared';
@@ -359,7 +361,9 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   // wallet change, plan change or recharge. The backend refuses it too (auth_middleware.php).
   const readOnly = !isSuperAdminUser;
   // An admin may switch into a partner below it only while the super admin drives the session.
-  const canImpersonate = (isSuperAdminUser || (isAdminUser && !!user?.is_impersonation)) && can(user, 'partners.login_as');
+  // super admin, and every admin level (Super Distributor / Distributor / Sub Distributor) for the
+  // partners below it - its own login too, not only a session the super admin opened
+  const canImpersonate = (isSuperAdminUser || isAdminUser) && can(user, 'partners.login_as');
   // staff login: what its role allows on this page (a partner login: everything)
   const pAdd = can(user, 'partners.list', 'add');
   // operators are created through RADIUS (partner + branch) by every level, then reviewed
@@ -375,6 +379,16 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     }
   };
   const [reviewSignal, setReviewSignal] = useState(0);
+  // Plans & Setup tiles: one width for all, so every row lines up (columns from the grid's width)
+  const [tileW, setTileW] = useState(0);
+  const onTileGridLayout = (e) => {
+    const W = e?.nativeEvent?.layout?.width || 0;
+    if (!W) return;
+    const cols = Math.max(1, Math.floor((W + 10) / 250));
+    const w = Math.floor((W - 10 * (cols - 1)) / cols);
+    if (Math.abs(w - tileW) > 1) setTileW(w);
+  };
+  const tileFix = tileW ? { flexGrow: 0, flexShrink: 0, flexBasis: tileW, width: tileW } : null;
 
   const pEdit = can(user, 'partners.list', 'edit');
   // a staff role with Bulk Operations switches but not "Partners: view" sees only the bulk page
@@ -392,6 +406,8 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   // gateway accounts per wallet: the super admin, and a Super Distributor for its own operators
   const pGateways = can(user, 'pg.assign', 'view') && (isSuperAdminUser || !!(user?.is_top ?? decodeJwt(user?.token || '')?.is_top));
   const pGatewaysEdit = can(user, 'pg.assign', 'edit');
+  // operator bill cycle (dates, entire month / pro-rated): the super admin, and a Super Distributor
+  const pBillCycle = can(user, 'partners.bill_cycle') && (isSuperAdminUser || !!(user?.is_top ?? decodeJwt(user?.token || '')?.is_top));
   const pChangeRole = can(user, 'partners.change_role');
   const pPass = can(user, 'partners.password');
   const pMove = can(user, 'partners.move');
@@ -489,7 +505,8 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
 
   const [walletPartner, setWalletPartner] = useState(null);
   const [topupAmount, setTopupAmount] = useState('');
-  const [paymentMode, setPaymentMode] = useState('Online Transfer');
+  const [paymentMode, setPaymentMode] = useState('Cash');
+  const [walletEdit, setWalletEdit] = useState(null); // { txn, mode, note, busy } - change a manual entry
   const [walletTransactions, setWalletTransactions] = useState([]);
   const [loadingWalletTxns, setLoadingWalletTxns] = useState(false);
   const [walletRemark, setWalletRemark] = useState('');
@@ -537,6 +554,9 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   const [refreshing, setRefreshing] = useState(false);
   const [kycPartner, setKycPartner] = useState(null);
   const [pgGatewaysPartner, setPgGatewaysPartner] = useState(null);
+  // Easebuzz split of the open operator: shown as its own tile when a wallet top-up uses Easebuzz
+  const [ebSplitAcc, setEbSplitAcc] = useState(null); // { pid, account } | null
+  const [ebSplitOpen, setEbSplitOpen] = useState(null);
   const [initialKycProviders, setInitialKycProviders] = useState([]);
   const [assignedKycProviders, setAssignedKycProviders] = useState([]);
   const [loadingKycProviders, setLoadingKycProviders] = useState(false);
@@ -555,6 +575,12 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
   const [savingBranches, setSavingBranches] = useState(false);
   const [syncingBranches, setSyncingBranches] = useState(false);
   const [pioneerKey, setPioneerKey] = useState('');
+  // Assign IPTV Branches: who the key belongs to (Pioneer getcompanyinfo, nothing saved) + the
+  // IPTV operator id; a new key / operator id is saved with "Save & fetch branches"
+  const [iptvKeyInfo, setIptvKeyInfo] = useState(null); // { loading } | preview answer | { error }
+  const [iptvOpId, setIptvOpId] = useState('');
+  const [iptvOpsAll, setIptvOpsAll] = useState(false); // the key's other IPTV operators: shown only on "Change"
+  const [iptvOpsQ, setIptvOpsQ] = useState('');
 
   // Combo Plans States
   const [comboPlansPartner, setComboPlansPartner] = useState(null);
@@ -1104,22 +1130,31 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
       // a link to your own account (or the super admin) is never a partner page
       const ownId = String(user?.partner_id || '');
       const badIds = [];
+      let badWhy = '';
       for (const id of ids) {
         if (ownId && String(id) === ownId) { badIds.push(id); continue; }
         if (!cache[id]) {
-          try {
-            const r = await OneBssApi.getPartnerById(id);
-            const d = r.ok ? r.data?.data : null;
-            const dRole = String(d?.account_role || d?.role || '').toLowerCase().replace(/[\s_-]+/g, '');
-            if (d && dRole !== 'superadmin') cache[id] = d;
-            else badIds.push(id);
-          } catch (e) { badIds.push(id); }
+          // twice: right after "Switch To" the first call can still be on its way with the old login
+          let got = null;
+          for (let attempt = 0; attempt < 2 && !got; attempt += 1) {
+            if (attempt) await new Promise((r) => setTimeout(r, 900));
+            try {
+              const r = await OneBssApi.getPartnerById(id);
+              const d = r.ok ? r.data?.data : null;
+              const dRole = String(d?.account_role || d?.role || '').toLowerCase().replace(/[\s_-]+/g, '');
+              if (d && dRole !== 'superadmin') got = d;
+              else badWhy = r.data?.message || (r.ok ? '' : `HTTP ${r.status}`);
+              if (r.status === 403 || r.status === 404) break;
+            } catch (e) { badWhy = 'network error'; }
+          }
+          if (got) cache[id] = got;
+          else badIds.push(id);
         }
       }
       if (badIds.length) {
         toast.error(badIds.some((id) => String(id) === ownId)
           ? 'That is your own account. Your details are on the Dashboard.'
-          : `Partner #${badIds[0]} was not found, or it is not under your account.`, { toastId: 'partner-hash-bad' });
+          : `Partner #${badIds[0]} could not be opened${badWhy ? ` (${badWhy})` : ''}.`, { toastId: 'partner-hash-bad' });
         setPartnerTrail([]);
         setSelectedPartner(null);
         window.history.replaceState(null, '', '#partners');
@@ -1324,7 +1359,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     }
     setTopupAmount('');
     setWalletRemark('');
-    setPaymentMode('Online Transfer');
+    setPaymentMode('Cash');
     setLoadingWalletTxns(true);
     try {
       const pId = partner.partner_id || partner.id;
@@ -1408,11 +1443,12 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     }
 
     try {
+      // the server writes the payment mode into the remark: "<note> · via Cash" / "Wallet Top-up via Cash"
       const defaultRemark = isDebit ? `Wallet Debit via ${paymentMode}` : `Wallet Top-up via ${paymentMode}`;
-      const remarkText = walletRemark.trim() || defaultRemark;
+      const remarkText = walletRemark.trim() ? `${walletRemark.trim()} · via ${paymentMode}` : defaultRemark;
       const res = isDebit
-        ? await OneBssApi.debitWallet(walletPartner.partner_id, amountNum, remarkText, isSplit ? walletTarget : '')
-        : await OneBssApi.topupWallet(walletPartner.partner_id, amountNum, remarkText, isSplit ? walletTarget : '');
+        ? await OneBssApi.debitWallet(walletPartner.partner_id, amountNum, walletRemark.trim(), isSplit ? walletTarget : '', paymentMode)
+        : await OneBssApi.topupWallet(walletPartner.partner_id, amountNum, walletRemark.trim(), isSplit ? walletTarget : '', paymentMode);
       const data = res.data || {};
 
       // Money moves only when the server confirms it — never update balances on a failed call.
@@ -1444,6 +1480,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
         wallet_type: data.wallet_type,
         txn_timestamp: new Date().toLocaleString('en-IN'),
         remark: remarkText,
+        done_by: user?.role && String(user.role).toLowerCase().replace(/[\s_-]+/g, '') === 'superadmin' ? 'Super admin' : (user?.username || null),
       };
       setWalletTransactions((prev) => [newTxn, ...(Array.isArray(prev) ? prev : [])]);
 
@@ -1632,7 +1669,10 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     // only the super admin fetches packages from RADIUS (admins are view-only)
     if (isSuperAdminUser) {
       const syncRes = await OneBssApi.syncInternetPlans(partner.partner_id);
-      if (!syncRes.ok) {
+      if (!syncRes.ok && syncRes.data?.duplicate_names) {
+        // two RADIUS packages with one name: nothing synced - the name has to be fixed on RADIUS
+        toast.error(syncRes.data.message, { autoClose: 15000 });
+      } else if (!syncRes.ok) {
         const why = String(syncRes.data?.message || '').replace(/^Could not reach the internet gateway:\s*/i, '');
         toast.warn(`Could not refresh plans from RADIUS — showing the last synced catalog.${why ? `\n${why}` : ''}`, { autoClose: 9000 });
       }
@@ -1661,7 +1701,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
       setLoadingInternetPlans(true);
       const syncRes = await OneBssApi.syncInternetPlans(internetPlansPartner.partner_id);
       if (!syncRes.ok) {
-        toast.error(syncRes.data?.message || 'Internet plan sync failed.');
+        toast.error(syncRes.data?.message || 'Internet plan sync failed.', { autoClose: syncRes.data?.duplicate_names ? 15000 : undefined });
         return;
       }
       const res = await OneBssApi.getInternetPlans(internetPlansPartner.partner_id);
@@ -2585,6 +2625,10 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     setBranchPartner(partner);
     setLoadingBranches(true);
     setPioneerKey('');
+    setIptvOpId('');
+    setIptvOpsAll(false);
+    setIptvOpsQ('');
+    loadIptvKeyInfo(pId, '', null, true);
     try {
       const res = await OneBssApi.getIptvBranchMapping(pId);
       const data = res.data || {};
@@ -2616,6 +2660,53 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
       setSelectedBranchIds([]);
     } finally {
       setLoadingBranches(false);
+    }
+  };
+
+  const loadIptvKeyInfo = async (pId, key, opId, first = false, retried = false) => {
+    setIptvKeyInfo({ loading: true });
+    const res = await OneBssApi.syncIptvBranches(pId, key, { preview: true, ...(opId !== null ? { iptv_operator_id: opId } : {}) });
+    const d = res.data || {};
+    if (!res.ok || d.success === false) { setIptvKeyInfo({ error: d.message || 'Could not reach the IPTV provider.' }); return; }
+    // a NEW key whose account doesn't have the typed / saved IPTV operator id: pick the right one
+    // for this partner (its name matches one of the key's operators), else the key's main account
+    if (!d.picked && !retried && opId) {
+      const norm = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const bp = branchPartner || {};
+      const names = [bp.company_name, bp.partner_name, bp.username, bp.login_username].map(norm).filter((v) => v.length >= 3);
+      const ops = Array.isArray(d.operators) ? d.operators : [];
+      const hit = ops.find((o) => names.includes(norm(o.name)))
+        || ops.find((o) => { const n = norm(o.name); return n.length >= 4 && names.some((x) => x.includes(n) || n.includes(x)); });
+      // no matching name: the key's own (main) account id - shown in the box, e.g. 3691
+      const nextId = hit ? String(hit.id) : String(d.main_id || '');
+      setIptvOpId(nextId);
+      return loadIptvKeyInfo(pId, key, nextId, first, true);
+    }
+    setIptvKeyInfo(retried ? { ...d, auto_picked: true } : d);
+    if (first && !retried) setIptvOpId(d.saved?.iptv_operator_id || '');
+  };
+
+  const handleSaveIptvKey = async () => {
+    if (!branchPartner) return;
+    const pId = branchPartner.partner_id || branchPartner.id;
+    setSyncingBranches(true);
+    try {
+      const res = await OneBssApi.syncIptvBranches(pId, pioneerKey.trim(), { iptv_operator_id: iptvOpId.trim(), save_mapping: true });
+      const d = res.data || {};
+      if (!res.ok || d.success === false) { toast.error(d.message || 'Could not save the IPTV key.'); return; }
+      toast.success(`${d.message || 'Saved.'}${d.old_account_branches_removed ? ` ${d.old_account_branches_removed} branch(es) of the old account removed.` : ''}`);
+      setPioneerKey('');
+      const fresh = await OneBssApi.getIptvBranchMapping(pId);
+      const fd = fresh.data || {};
+      const list = Array.isArray(fd.branches) ? fd.branches : (Array.isArray(fd.data) ? fd.data : []);
+      setAvailableBranches(list);
+      setSelectedBranchIds(list.filter((b) => b.is_assigned === true || b.is_assigned == 1)
+        .map((b) => (b.branch_id !== undefined && b.branch_id !== null ? b.branch_id : (b.id !== undefined && b.id !== null ? b.id : b.branch_code))));
+      loadIptvKeyInfo(pId, '', null, true);
+    } catch (e) {
+      toast.error('Could not save the IPTV key: network error');
+    } finally {
+      setSyncingBranches(false);
     }
   };
 
@@ -2687,7 +2778,19 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     }
     prevSetupOpen.current = { kyc: !!kycPartner, iptv: !!branchPartner };
   }, [kycPartner, branchPartner, setupFlow]); // eslint-disable-line react-hooks/exhaustive-deps
+  const loadEbSplitAcc = (p) => {
+    const pid = p?.partner_id || p?.id;
+    if (!pid || !pGateways || String(p.account_role || 'operator').toLowerCase() !== 'operator') { setEbSplitAcc(null); return; }
+    OneBssApi.getPgAssignmentsFor(pid).then((res) => {
+      const op = res.ok ? (res.data?.data?.operators || [])[0] : null;
+      const accs = res.ok ? res.data?.data?.accounts || [] : [];
+      const id = op ? (op.wallets || []).map((w) => Number(op.assigned?.[`topup_${w}`] || 0)).find((x) => accs.some((a) => a.id === x && a.gateway === 'easebuzz')) : 0;
+      setEbSplitAcc(id ? { pid, account: accs.find((a) => a.id === id) } : null);
+    });
+  };
+  useEffect(() => { loadEbSplitAcc(selectedPartner); }, [selectedPartner?.partner_id, selectedPartner?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const closePgGateways = () => {
+    loadEbSplitAcc(selectedPartner);
     setPgGatewaysPartner(null);
     if (setupFlow && setupFlow.step === 'pg') {
       setSetupFlow({ ...setupFlow, step: 'kyc' });
@@ -2801,7 +2904,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
     return (
       <Modal visible transparent animationType="fade" onRequestClose={() => setBranchPartner(null)}>
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center', padding: 20 }}>
-          <View style={{ width: '100%', maxWidth: 540, backgroundColor: COLORS.bgSecondary || '#1e293b', borderRadius: 16, padding: 24, borderWidth: 1, borderColor: COLORS.border || '#334155' }}>
+          <View style={{ width: '100%', maxWidth: 540, maxHeight: '100%', flexShrink: 1, overflow: 'hidden', backgroundColor: COLORS.bgSecondary || '#1e293b', borderRadius: 16, padding: 24, borderWidth: 1, borderColor: COLORS.border || '#334155' }}>
             {/* Header */}
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
@@ -2821,31 +2924,108 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
               </TouchableOpacity>
             </View>
 
-            {/* Pioneer Sync Section */}
-            <View style={{ marginBottom: 16, padding: 12, borderRadius: 10, backgroundColor: 'rgba(6, 182, 212, 0.05)', borderWidth: 1, borderColor: 'rgba(6, 182, 212, 0.2)' }}>
-              <Text style={{ fontSize: 11, fontWeight: '700', color: '#06b6d4', marginBottom: 8, letterSpacing: 0.5 }}>
-                SYNC BRANCHES FROM PIONEER GATEWAY
-              </Text>
-              <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+            <ScrollView style={{ flexGrow: 0, flexShrink: 1 }} keyboardShouldPersistTaps="handled">
+
+            {/* IPTV key: who it belongs to, change key / IPTV operator id, fetch branches */}
+            <View style={{ marginBottom: 16, padding: 12, borderRadius: 10, backgroundColor: 'rgba(6, 182, 212, 0.05)', borderWidth: 1, borderColor: 'rgba(6, 182, 212, 0.2)', gap: 8 }}>
+              <Text style={{ fontSize: 11, fontWeight: '700', color: '#06b6d4', letterSpacing: 0.5 }}>IPTV KEY · PIONEER GATEWAY</Text>
+              {iptvKeyInfo?.loading ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><ActivityIndicator size="small" color="#06b6d4" /><Text style={{ fontSize: 12, color: COLORS.textMuted }}>Checking the key with Pioneer…</Text></View>
+              ) : iptvKeyInfo?.error ? (
+                <Text style={{ fontSize: 12, color: '#b91c1c' }}>{iptvKeyInfo.error}</Text>
+              ) : iptvKeyInfo ? (
+                <View style={{ gap: 2 }}>
+                  <Text style={{ fontSize: 12.5, color: COLORS.textMain }}>
+                    Key belongs to <Text style={{ fontWeight: '800' }}>{iptvKeyInfo.company || '—'}</Text>{iptvKeyInfo.main_id ? ` (#${iptvKeyInfo.main_id})` : ''}
+                  </Text>
+                  {iptvKeyInfo.picked ? (
+                    <Text style={{ fontSize: 12, color: COLORS.textMuted }}>
+                      Branches from {iptvKeyInfo.picked.main ? 'the main account' : <Text style={{ fontWeight: '700', color: COLORS.textMain }}>{iptvKeyInfo.picked.name || 'operator'} (#{iptvKeyInfo.picked.id})</Text>} · {iptvKeyInfo.picked.branches} branch(es) at Pioneer
+                    </Text>
+                  ) : null}
+                  {iptvKeyInfo.picked && iptvKeyInfo.auto_picked ? (
+                    <Text style={{ fontSize: 11.5, color: '#b45309' }}>
+                      The old IPTV operator id is not under this key - {iptvKeyInfo.picked.main ? 'the main account' : 'the matching operator'} was filled in. Check it, or press Change to pick another.
+                    </Text>
+                  ) : !iptvKeyInfo.picked && iptvKeyInfo.message ? <Text style={{ fontSize: 12, color: '#b45309' }}>{iptvKeyInfo.message}</Text> : null}
+                </View>
+              ) : null}
+              <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                 <TextInput
-                  style={{ flex: 1, minWidth: 0, height: 36, backgroundColor: '#ffffff', borderWidth: 1, borderColor: 'rgba(0,0,0,0.1)', borderRadius: 8, paddingHorizontal: 10, fontSize: 12, color: '#000000', outlineStyle: 'none' }}
-                  placeholder="Pioneer key (optional)"
+                  style={{ flex: 2, minWidth: 180, height: 36, backgroundColor: '#ffffff', borderWidth: 1, borderColor: 'rgba(0,0,0,0.1)', borderRadius: 8, paddingHorizontal: 10, fontSize: 12, color: '#000000', outlineStyle: 'none' }}
+                  placeholder={iptvKeyInfo?.saved?.has_key ? 'New IPTV key (empty = keep the saved one)' : 'IPTV key'}
                   value={pioneerKey}
                   onChangeText={setPioneerKey}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
                   placeholderTextColor="#9ca3af"
                 />
+                <TextInput
+                  style={{ flex: 1, minWidth: 120, height: 36, backgroundColor: '#ffffff', borderWidth: 1, borderColor: 'rgba(0,0,0,0.1)', borderRadius: 8, paddingHorizontal: 10, fontSize: 12, color: '#000000', outlineStyle: 'none' }}
+                  placeholder="IPTV operator id (empty = main)"
+                  value={iptvOpId}
+                  onChangeText={(v) => setIptvOpId(v.replace(/[^0-9A-Za-z_-]/g, ''))}
+                  placeholderTextColor="#9ca3af"
+                />
+              </View>
+              {iptvKeyInfo?.operators?.length ? (() => {
+                const all = [{ id: '', name: `${iptvKeyInfo.company || 'Main account'} (main)` }, ...iptvKeyInfo.operators];
+                const isOn = (o) => (iptvOpId || '') === o.id || (!iptvOpId && o.id === '');
+                const q = iptvOpsQ.trim().toLowerCase();
+                const shown = !iptvOpsAll ? all.filter(isOn)
+                  : (q ? all.filter((o) => `${o.name || ''} ${o.id || ''}`.toLowerCase().includes(q)) : all);
+                const chip = (o) => {
+                  const on = isOn(o);
+                  const label = `${o.name || o.id}${o.id ? ` · #${o.id}` : ''}`;
+                  return (
+                    <TouchableOpacity key={o.id || 'main'} onPress={() => { setIptvOpId(o.id); setIptvOpsAll(false); setIptvOpsQ(''); }} title={label}
+                      style={{ width: 200, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: on ? '#06b6d4' : 'rgba(0,0,0,0.12)', backgroundColor: on ? 'rgba(6,182,212,0.1)' : '#ffffff' }}>
+                      <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: '700', color: on ? '#0e7490' : '#475569' }}>{label}</Text>
+                    </TouchableOpacity>
+                  );
+                };
+                return (
+                  <View style={{ gap: 6 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      {!iptvOpsAll ? shown.map(chip) : (
+                        <View style={{ flex: 1, minWidth: 200, flexDirection: 'row', alignItems: 'center', gap: 6, height: 34, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: 'rgba(0,0,0,0.12)', backgroundColor: '#ffffff' }}>
+                          <Feather name="search" size={13} color="#94a3b8" />
+                          <TextInput value={iptvOpsQ} onChangeText={setIptvOpsQ} placeholder={`Search ${all.length} companies by name or #id`} placeholderTextColor="#9ca3af" autoFocus
+                            style={{ flex: 1, fontSize: 12, color: '#000000', outlineStyle: 'none' }} />
+                          {iptvOpsQ ? <TouchableOpacity onPress={() => setIptvOpsQ('')}><Feather name="x" size={13} color="#94a3b8" /></TouchableOpacity> : null}
+                        </View>
+                      )}
+                      <TouchableOpacity onPress={() => { setIptvOpsAll((v) => !v); setIptvOpsQ(''); }} style={{ paddingHorizontal: 6, paddingVertical: 5 }}>
+                        <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#0e7490' }}>{iptvOpsAll ? 'Hide list' : `Change (${all.length})`}</Text>
+                      </TouchableOpacity>
+                    </View>
+                    {iptvOpsAll ? (
+                      <ScrollView style={{ height: 240, borderRadius: 8, borderWidth: 1, borderColor: 'rgba(6,182,212,0.2)', backgroundColor: 'rgba(255,255,255,0.6)' }}
+                        contentContainerStyle={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, padding: 8 }} nestedScrollEnabled showsVerticalScrollIndicator>
+                        {shown.length ? shown.map(chip) : <Text style={{ fontSize: 12, color: '#64748b', padding: 6 }}>No company matches "{iptvOpsQ}".</Text>}
+                      </ScrollView>
+                    ) : null}
+                  </View>
+                );
+              })() : null}
+              <View style={{ flexDirection: 'row', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                 <TouchableOpacity
-                  style={{ height: 36, paddingHorizontal: 12, backgroundColor: '#06b6d4', borderRadius: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }}
-                  onPress={handleSyncBranches}
+                  style={{ height: 34, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: '#06b6d4', flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#ffffff' }}
+                  onPress={() => loadIptvKeyInfo(branchPartner.partner_id || branchPartner.id, pioneerKey.trim(), iptvOpId.trim())}
+                  disabled={syncingBranches || iptvKeyInfo?.loading}
+                >
+                  <Feather name="search" size={13} color="#0e7490" />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#0e7490' }}>Check key</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{ height: 34, paddingHorizontal: 12, backgroundColor: '#06b6d4', borderRadius: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                  onPress={pioneerKey.trim() || (iptvOpId.trim() !== (iptvKeyInfo?.saved?.iptv_operator_id || '')) ? handleSaveIptvKey : handleSyncBranches}
                   disabled={syncingBranches}
                 >
-                  {syncingBranches ? (
-                    <ActivityIndicator size="small" color="#fff" />
-                  ) : (
-                    <Feather name="refresh-cw" size={13} color="#fff" />
-                  )}
+                  {syncingBranches ? <ActivityIndicator size="small" color="#fff" /> : <Feather name="refresh-cw" size={13} color="#fff" />}
                   <Text style={{ fontSize: 12, fontWeight: '700', color: '#fff' }}>
-                    {syncingBranches ? 'Syncing...' : 'Sync Branches'}
+                    {syncingBranches ? 'Fetching…' : pioneerKey.trim() || (iptvOpId.trim() !== (iptvKeyInfo?.saved?.iptv_operator_id || '')) ? 'Save & fetch branches' : 'Fetch branches'}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -2862,7 +3042,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                 </Text>
               </View>
             ) : (
-              <ScrollView style={{ maxHeight: 260, marginBottom: 16 }}>
+              <ScrollView style={{ maxHeight: 260, marginBottom: 16 }} nestedScrollEnabled>
                 <View style={{ gap: 8 }}>
                   {availableBranches.map((b, idx) => {
                     const bId = b.id !== undefined && b.id !== null ? b.id : (b.branch_id !== undefined && b.branch_id !== null ? b.branch_id : (b.branch_code || idx + 1));
@@ -2915,7 +3095,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                 </View>
               </ScrollView>
             )}
-
+            </ScrollView>
             {/* Modal Actions */}
             <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 10 }}>
               <TouchableOpacity
@@ -3862,7 +4042,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
               <View style={styles.formGroup}>
                 <Text style={styles.formLabel}>PAYMENT MODE / METHOD</Text>
                 <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-                  {['Online Transfer', 'UPI / Razorpay', 'Cash', 'NEFT / Cheque', 'Internal Adjustment'].map((mode) => (
+                  {['Cash', 'Online Transfer', 'UPI / Razorpay', 'NEFT / Cheque', 'Internal Adjustment'].map((mode) => (
                     <TouchableOpacity
                       key={mode}
                       style={[styles.payModeChip, paymentMode === mode && styles.payModeChipActive]}
@@ -3888,6 +4068,54 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
             </View>
             ) : null}
 
+            {walletEdit ? (
+              <Modal visible transparent animationType="fade" onRequestClose={() => setWalletEdit(null)}>
+                <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'center', alignItems: 'center', padding: 20 }}>
+                  <View style={{ width: '100%', maxWidth: 460, backgroundColor: '#ffffff', borderRadius: 14, padding: 20, gap: 12 }}>
+                    <Text style={{ fontSize: 16, fontWeight: '800', color: COLORS.textMain }}>Change transaction #{walletEdit.txn.ledger_id}</Text>
+                    <Text style={{ fontSize: 12, color: COLORS.textMuted }}>
+                      {walletEdit.txn.txn_type === 'debit' ? 'Debit' : 'Credit'} of ₹{walletEdit.txn.txn_amount} · {walletEdit.txn.txn_timestamp}. The amount can't be changed - make a new credit / debit to correct it.
+                    </Text>
+                    <Text style={styles.formLabel}>PAYMENT MODE / METHOD</Text>
+                    <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                      {['Cash', 'Online Transfer', 'UPI / Razorpay', 'NEFT / Cheque', 'Internal Adjustment'].map((mode) => (
+                        <TouchableOpacity key={mode} style={[styles.payModeChip, walletEdit.mode === mode && styles.payModeChipActive]} onPress={() => setWalletEdit((e) => ({ ...e, mode }))}>
+                          <Text style={[styles.payModeText, walletEdit.mode === mode && styles.payModeTextActive]}>{mode}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    <Text style={styles.formLabel}>REMARK / NOTE</Text>
+                    <TextInput style={styles.formInput} value={walletEdit.note} onChangeText={(v) => setWalletEdit((e) => ({ ...e, note: v }))} placeholder="Optional" placeholderTextColor={COLORS.textDim} maxLength={200} />
+                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
+                      <TouchableOpacity onPress={() => setWalletEdit(null)} style={{ paddingHorizontal: 16, height: 40, borderRadius: 9, backgroundColor: '#f1f5f9', alignItems: 'center', justifyContent: 'center' }} disabled={walletEdit.busy}>
+                        <Text style={{ fontWeight: '700', color: '#334155' }}>Cancel</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={{ paddingHorizontal: 16, height: 40, borderRadius: 9, backgroundColor: '#10b981', alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 6, opacity: walletEdit.busy ? 0.6 : 1 }}
+                        disabled={walletEdit.busy}
+                        onPress={async () => {
+                          setWalletEdit((e) => ({ ...e, busy: true }));
+                          const res = await OneBssApi.editWalletEntry(walletPartner.partner_id, walletEdit.txn.ledger_id, walletEdit.mode, walletEdit.note.trim());
+                          if (!res.ok || res.data?.success === false) {
+                            toast.error(res.data?.message || 'Could not change the transaction.');
+                            setWalletEdit((e) => (e ? { ...e, busy: false } : e));
+                            return;
+                          }
+                          toast.success(res.data.message || 'Updated.');
+                          const id = walletEdit.txn.ledger_id;
+                          setWalletTransactions((prev) => prev.map((t) => (t.ledger_id === id ? { ...t, Remark: res.data.remark, remark: res.data.remark, payment_mode: res.data.payment_mode, edited_at: 'now', edited_by: user?.username || '' } : t)));
+                          setWalletEdit(null);
+                        }}
+                      >
+                        {walletEdit.busy ? <ActivityIndicator size="small" color="#fff" /> : <Feather name="check" size={14} color="#fff" />}
+                        <Text style={{ fontWeight: '800', color: '#fff' }}>Save</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </View>
+              </Modal>
+            ) : null}
+
             {/* Ledger Section */}
             <View style={{ marginTop: 24 }}>
               <Text style={{ fontSize: 16, fontWeight: '700', color: COLORS.textMain, marginBottom: 12 }}>
@@ -3910,6 +4138,8 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                     <Text style={{ flex: 1.8, fontSize: 11, fontWeight: '700', color: COLORS.textMuted }}>BALANCE</Text>
                     <Text style={{ flex: 2.0, fontSize: 11, fontWeight: '700', color: COLORS.textMuted }}>TIMESTAMP</Text>
                     <Text style={{ flex: 2.2, fontSize: 11, fontWeight: '700', color: COLORS.textMuted }}>REMARK</Text>
+                    <Text style={{ flex: 1.3, fontSize: 11, fontWeight: '700', color: COLORS.textMuted }}>DONE BY</Text>
+                    <View style={{ width: 34 }} />
                   </View>
 
                   {walletTransactions.map((txn, index) => (
@@ -3923,9 +4153,25 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                       </View>
                       <Text style={{ flex: 1.8, fontSize: 12, color: COLORS.textMuted }}>₹{txn.balance_before_txn || '0.00'} → ₹{txn.balance_after_txn || '0.00'}</Text>
                       <Text style={{ flex: 2.0, fontSize: 12, color: COLORS.textMuted }}>{txn.txn_timestamp || '—'}</Text>
-                      <Text style={{ flex: 2.2, fontSize: 12, color: COLORS.textMain }} numberOfLines={1}>
+                      <Text style={{ flex: 2.2, fontSize: 12, color: COLORS.textMain }} numberOfLines={2}>
                         {txn.wallet_type && txn.wallet_type !== 'Single' ? `[${txn.wallet_type}] ` : ''}{txn.Remark || txn.remark || 'Top-up'}
                       </Text>
+                      <Text style={{ flex: 1.3, fontSize: 12, color: COLORS.textMuted }} numberOfLines={2}>
+                        {txn.done_by || txn.created_by_username || '—'}{txn.edited_at ? `\nchanged by ${txn.edited_by || '—'}` : ''}
+                      </Text>
+                      <View style={{ width: 34, alignItems: 'flex-end' }}>
+                        {txn.editable ? (
+                          <TouchableOpacity accessibilityLabel="Change payment mode / note"
+                            onPress={() => {
+                              const r = String(txn.Remark || txn.remark || '');
+                              const note = /^Wallet (Top-up|Debit) via /i.test(r) ? '' : r.replace(/\s·\svia\s.*$/, '');
+                              setWalletEdit({ txn, mode: txn.payment_mode || 'Cash', note, busy: false });
+                            }}
+                            style={{ width: 28, height: 28, borderRadius: 7, borderWidth: 1, borderColor: COLORS.borderLight, alignItems: 'center', justifyContent: 'center' }}>
+                            <Feather name="edit-2" size={12} color="#0f766e" />
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
                     </View>
                   ))}
                 </View>
@@ -4944,7 +5190,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                   /* admins: the same tiles as the super admin; each opens, below, a view-only table
                      of what this operator has been given */
                   <View>
-                    <View style={styles.pdTileGrid}>
+                    <View style={styles.pdTileGrid} onLayout={onTileGridLayout}>
                       {[
                         { id: 'internet', icon: 'wifi', label: 'Internet Plans', hint: 'Given on Packages', color: '#0284c7' },
                         { id: 'iptv', icon: 'tv', label: 'IPTV Plans', hint: 'Given on Packages', color: '#7c3aed' },
@@ -4955,7 +5201,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                       ].map((t) => {
                         const on = plansPanel === t.id;
                         return (
-                          <TouchableOpacity key={t.id} style={[styles.pdTile, on && { borderColor: t.color, backgroundColor: `${t.color}0d` }]} onPress={() => setPlansPanel(on ? null : t.id)}>
+                          <TouchableOpacity key={t.id} style={[styles.pdTile, tileFix, on && { borderColor: t.color, backgroundColor: `${t.color}0d` }]} onPress={() => setPlansPanel(on ? null : t.id)}>
                             <View style={[styles.pdTileIcon, { backgroundColor: `${t.color}18` }]}><Feather name={t.icon} size={16} color={t.color} /></View>
                             <View style={{ flex: 1, minWidth: 0 }}>
                               <Text style={styles.pdTileLabel}>{t.label}</Text>
@@ -4965,6 +5211,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                           </TouchableOpacity>
                         );
                       })}
+                      {pBillCycle ? <BillCycleTile partner={p} tileStyle={[styles.pdTile, tileFix]} iconStyle={styles.pdTileIcon} labelStyle={styles.pdTileLabel} hintStyle={styles.pdTileHint} /> : null}
                     </View>
                     {plansPanel ? (
                       <View style={{ marginTop: 12 }}>
@@ -4973,7 +5220,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                     ) : null}
                   </View>
                 ) : (
-                <View style={styles.pdTileGrid}>
+                <View style={styles.pdTileGrid} onLayout={onTileGridLayout}>
                   {[
                     // staff: each tile has its own permission. Below a Super Distributor the four plan
                     // tiles open the Packages page with this operator selected (packages are given there)
@@ -4987,8 +5234,9 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                     { show: pBranches, icon: 'git-branch', label: 'IPTV Branches', hint: 'Pioneer branch mapping', color: '#0891b2', onPress: () => handleOpenAssignBranches(p) },
                     { show: pKyc, icon: 'shield', label: 'KYC Providers', hint: 'DigiLocker / ScoreMe / QuickeKYC / manual', color: '#9333ea', onPress: () => handleOpenKycProviders(p) },
                     { show: pGateways, icon: 'credit-card', label: 'Payment Gateways', hint: pgGatewaysHint(p), color: '#0284c7', onPress: () => setPgGatewaysPartner(p) },
+                    { show: pGateways && !!ebSplitAcc && ebSplitAcc.pid === (p.partner_id || p.id), icon: 'git-branch', label: 'Easebuzz Split', hint: 'Split accounts & % of top-ups', color: '#7c3aed', onPress: () => setEbSplitOpen({ account: ebSplitAcc.account, operator: { partner_id: p.partner_id || p.id, partner_name: p.partner_name, company_name: p.company_name } }) },
                   ].filter((t) => t.show).map((t) => (
-                    <TouchableOpacity key={t.label} style={styles.pdTile} onPress={t.onPress}>
+                    <TouchableOpacity key={t.label} style={[styles.pdTile, tileFix]} onPress={t.onPress}>
                       <View style={[styles.pdTileIcon, { backgroundColor: `${t.color}18` }]}><Feather name={t.icon} size={16} color={t.color} /></View>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={styles.pdTileLabel}>{t.label}</Text>
@@ -4997,11 +5245,9 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                       <Feather name="chevron-right" size={16} color="#94a3b8" />
                     </TouchableOpacity>
                   ))}
-                </View>
-                )}
-                {!readOnly ? (
-                  <View style={[styles.pdTileGrid, { marginTop: 10 }]}>
-                    <TouchableOpacity style={styles.pdTile} onPress={openAllocateBoxModal}>
+                  {/* one grid for every tile, so the rows line up */}
+                  {pBillCycle ? <BillCycleTile partner={p} tileStyle={[styles.pdTile, tileFix]} iconStyle={styles.pdTileIcon} labelStyle={styles.pdTileLabel} hintStyle={styles.pdTileHint} /> : null}
+                    <TouchableOpacity style={[styles.pdTile, tileFix]} onPress={openAllocateBoxModal}>
                       <View style={[styles.pdTileIcon, { backgroundColor: '#0284c718' }]}>
                         <Feather name="send" size={16} color="#0284c7" />
                       </View>
@@ -5021,7 +5267,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                       });
                       return (
                         <TouchableOpacity
-                          style={styles.pdTile}
+                          style={[styles.pdTile, tileFix]}
                           onPress={() => openRetrieveBoxModal(retrievable)}
                         >
                           <View style={[styles.pdTileIcon, { backgroundColor: '#e11d4818' }]}>
@@ -5037,8 +5283,8 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
                         </TouchableOpacity>
                       );
                     })()}
-                  </View>
-                ) : null}
+                </View>
+                )}
               </View>
               ) : null}
 
@@ -5146,6 +5392,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
         {renderConfirmStatusModal()}
         {renderKycProvidersModal()}
         <PgGatewaysModal visible={!!pgGatewaysPartner} partner={pgGatewaysPartner} readOnly={!pGatewaysEdit} onClose={closePgGateways} stepLabel={setupStepLabel('pg')} />
+        <OperatorSplitModal target={ebSplitOpen} canEdit={pGatewaysEdit} onClose={() => setEbSplitOpen(null)} />
         {renderAssignBranchesModal()}
         {renderComboModal()}
         {comboChannels ? <IptvChannelsModal pack={comboChannels} onClose={() => setComboChannels(null)} /> : null}
@@ -5576,6 +5823,7 @@ export const PartnerScreen = ({ onOpenCreate, initialCreateRole, user, initialRo
         {renderConfirmStatusModal()}
         {renderKycProvidersModal()}
         <PgGatewaysModal visible={!!pgGatewaysPartner} partner={pgGatewaysPartner} readOnly={!pGatewaysEdit} onClose={closePgGateways} stepLabel={setupStepLabel('pg')} />
+        <OperatorSplitModal target={ebSplitOpen} canEdit={pGatewaysEdit} onClose={() => setEbSplitOpen(null)} />
         {renderAssignBranchesModal()}
         {renderComboModal()}
         {comboChannels ? <IptvChannelsModal pack={comboChannels} onClose={() => setComboChannels(null)} /> : null}

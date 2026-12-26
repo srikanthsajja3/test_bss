@@ -216,7 +216,18 @@ const AadhaarLine = ({ raw, onVerify }) => {
   );
 };
 
-const AccountCard = ({ account, onlinePlan, isMobile, onInternetRecharge, onChangePlan, onIptvRecharge, onOttRecharge, onOttDeactivate, onVerify, onVerifyCustomer, onDetails, onRecheck, onRename, readOnly, customerMobile = '', onUnlinkIptv }) => {
+/** Operator of the account - shown only when the customer has accounts of more than one operator. */
+const operatorOf = (acc) => clean(acc?.partner_company) || clean(acc?.partner_name) || clean(acc?.partner_username);
+const severalOperators = (customer) => new Set([...(customer?.internet_accounts || []), ...(customer?.iptv_accounts || []), ...(customer?.ott_accounts || [])]
+  .map((a) => a?.partner_id).filter(Boolean).map(String)).size > 1;
+const OperatorTag = ({ acc }) => (operatorOf(acc) ? (
+  <View style={styles.opTag}>
+    <Feather name="briefcase" size={10} color="#b45309" />
+    <Text style={styles.opTagText} numberOfLines={1}>{operatorOf(acc)}</Text>
+  </View>
+) : null);
+
+const AccountCard = ({ showOperator = false, account, onlinePlan, isMobile, onInternetRecharge, onChangePlan, onIptvRecharge, onOttRecharge, onOttDeactivate, onCancelSubscription = null, onVerify, onVerifyCustomer, onDetails, onRecheck, onRename, readOnly, customerMobile = '', onUnlinkIptv }) => {
   // IPTV account linked by hand: registered at Pioneer on another mobile than the customer's
   const iptvMobile = account.kind === 'iptv' ? String(account.raw?.iptv_mobile || '').replace(/\D/g, '').slice(-10) : '';
   const linkedByHand = iptvMobile.length === 10 && iptvMobile !== String(customerMobile || '').replace(/\D/g, '').slice(-10);
@@ -285,6 +296,7 @@ const AccountCard = ({ account, onlinePlan, isMobile, onInternetRecharge, onChan
           ) : (
             <Text style={styles.accSubtitle} numberOfLines={1}>{account.subtitle}</Text>
           )}
+          {showOperator ? <OperatorTag acc={account.raw} /> : null}
           {linkedByHand ? (
             <View style={styles.linkedRow}>
               <Feather name="link" size={11} color="#6d28d9" />
@@ -358,6 +370,15 @@ const AccountCard = ({ account, onlinePlan, isMobile, onInternetRecharge, onChan
           <TouchableOpacity style={[styles.btn, { backgroundColor: primary.bg }, primary.disabled && styles.btnDisabled]} onPress={primary.onPress} disabled={primary.disabled}>
             <Feather name={primary.icon} size={13} color="#ffffff" />
             <Text style={styles.btnQuickText}>{primary.label}</Text>
+          </TouchableOpacity>
+        ) : null}
+        {/* Cancel: the super admin / Super Distributor only (the handler is given only to them) - also
+            when the page is otherwise view-only for a Super Distributor */}
+        {(account.kind === 'internet' || account.kind === 'iptv') && isAdvance && onCancelSubscription
+          && !account.raw?.open_recharge && !account.raw?.removed && !account.raw?.booked_renewal ? (
+          <TouchableOpacity style={[styles.btn, styles.btnDetails]} onPress={() => onCancelSubscription(account.kind, account.raw)} title="Stop the running subscription and refund its unused days">
+            <Feather name="x-octagon" size={14} color="#b91c1c" />
+            <Text style={[styles.btnDetailsText, { color: '#b91c1c' }]}>Cancel</Text>
           </TouchableOpacity>
         ) : null}
         {account.kind === 'ott' && isAdvance && onOttDeactivate && !readOnly ? (
@@ -505,6 +526,7 @@ export const AccountCardsStrip = ({ customer, active, onSelect, onAllAccounts, c
     }
   }, [activeKey, view.w]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!customer) return null;
+  const multiOp = severalOperators(customer);
   const seq = linkedAccountOrder(customer);
   const cards = seq.filter((a) => !a.link);
   const name = clean(customer.full_name || customer.name) || `Customer #${customer.cust_id}`;
@@ -614,6 +636,7 @@ export const AccountCardsStrip = ({ customer, active, onSelect, onAllAccounts, c
                 {on ? <Text style={[styles.stripOpen, { color: k.color }]}>Open</Text> : <Feather name="chevron-right" size={14} color="#94a3b8" />}
               </View>
               <Text style={styles.stripTitle} numberOfLines={1}>{a.title}</Text>
+              {multiOp ? <OperatorTag acc={a.raw} /> : null}
               <Text style={styles.stripPlan} numberOfLines={1}>{a.planLabel && a.planLabel !== '—' ? a.planLabel : 'No package'}{a.subplanLabel && a.subplanLabel !== '—' ? ` · ${a.subplanLabel}` : ''}</Text>
               {pend ? (
                 <Text style={[styles.stripExp, { color: '#7c3aed' }]} numberOfLines={1}>{pend === 'updating' ? 'Updating from IPTV…' : 'STB replaced · press Refresh'}</Text>
@@ -715,13 +738,26 @@ const OnlineToggle = ({ on, busy, disabled, onPress }) => (
   </TouchableOpacity>
 );
 
-const OnlineRechargeList = ({ online, onlineEditable, isMobile, savingOnline, onAdd, onEdit, onOff, onOffAll }) => (
+const OnlineRechargeList = ({ online, onlineEditable, isMobile, savingOnline, onAdd, onEdit, onOff, onOffAll, asSetting = false }) => (
   online && (online.plans.length || onlineEditable) && (online.accounts.internet.length || online.accounts.iptv.length || online.accounts.ott.length) ? (
-        <View style={styles.olBox}>
-          <View style={styles.olHead}>
+        <View style={[styles.olBox, asSetting && { marginTop: 0, borderColor: 'rgba(0,0,0,0.08)' }]}>
+          <View style={[styles.olHead, asSetting && { paddingHorizontal: 20, paddingVertical: 18, gap: 10 }]}>
+            {asSetting ? (
+              // account page > Settings: same head as the Bill Cycle card
+              <>
+                <View style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: '#04785718', alignItems: 'center', justifyContent: 'center' }}><Feather name="smartphone" size={17} color="#047857" /></View>
+                <View style={{ flexShrink: 1 }}>
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: '#0f172a' }}>Online Recharge</Text>
+                  <Text style={{ fontSize: 12, color: '#64748b' }}>Now: {online.plans.length ? `On · ${online.plans.length} account${online.plans.length === 1 ? '' : 's'}` : 'Off'} · all accounts of this customer</Text>
+                </View>
+              </>
+            ) : (
+              <>
             <Feather name="smartphone" size={15} color="#047857" />
             <Text style={styles.olTitle}>Online recharge</Text>
             <Text style={[styles.olCount, !online.plans.length && { backgroundColor: '#f1f5f9', color: '#64748b' }]}>{online.plans.length ? `On · ${online.plans.length} account${online.plans.length === 1 ? '' : 's'}` : 'Off'}</Text>
+              </>
+            )}
             <View style={{ flex: 1 }} />
             {onlineEditable && online.plans.length && !isMobile ? (
               <TouchableOpacity style={styles.olAdd} onPress={() => onAdd()}>
@@ -781,6 +817,7 @@ const OnlineRechargeList = ({ online, onlineEditable, isMobile, savingOnline, on
                         {actions}
                       </View>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>{typeTag}<Text style={styles.olPkg}>{pl.package_name}</Text></View>
+                      {pl.problem ? <Text style={styles.olProblem}>{pl.problem}</Text> : null}
                       <Text style={[styles.olPkg, { marginTop: 6 }]}>Operator ₹{Number(pl.operator_price).toFixed(0)} · <Text style={{ fontWeight: '800', color: '#047857' }}>Customer ₹{Number(pl.customer_price).toFixed(0)}</Text></Text>
                     </View>
                   );
@@ -790,6 +827,7 @@ const OnlineRechargeList = ({ online, onlineEditable, isMobile, savingOnline, on
                     <View style={{ flex: 1.6, minWidth: 0 }}>
                       <Text style={styles.olAcc} numberOfLines={1}>{pl.accounts.map((a) => a.label).join(' + ')}</Text>
                       {pl.partner_name ? <Text style={styles.olSub} numberOfLines={1}>{pl.partner_name}</Text> : null}
+                      {pl.problem ? <Text style={styles.olProblem}>{pl.problem}</Text> : null}
                     </View>
                     <View style={{ flex: 1 }}>{typeTag}</View>
                     <View style={{ flex: 2, minWidth: 0 }}>
@@ -809,16 +847,23 @@ const OnlineRechargeList = ({ online, onlineEditable, isMobile, savingOnline, on
 );
 
 /** The same box with its own data and setup window, for an account's details page. */
-export const OnlineRechargeBox = ({ customer, readOnly = false, canOnlineAccess = true }) => {
+export const OnlineRechargeBox = ({ customer, readOnly = false, canOnlineAccess = true, asSetting = false, internetId = null, canLogin = false, canLoginEdit = false }) => {
   const { width } = useWindowDimensions();
   const isMobile = width < 768;
   const [online, setOnline] = useState(null);
   const [modal, setModal] = useState(null);
   const [saving, setSaving] = useState(null);
+  const [failed, setFailed] = useState('');
+  const [saved, setSaved] = useState(0); // the login card is read again after online recharge was turned on
   useEffect(() => {
     if (!customer?.cust_id) return undefined;
     let alive = true;
-    OneBssApi.getOnlinePlans(customer.cust_id).then((res) => { if (alive && res.ok && res.data?.data) setOnline(res.data.data); });
+    setOnline(null); setFailed('');
+    OneBssApi.getOnlinePlans(customer.cust_id).then((res) => {
+      if (!alive) return;
+      if (res.ok && res.data?.data) setOnline(res.data.data);
+      else setFailed(res.data?.message || 'Could not load online recharge.');
+    });
     return () => { alive = false; };
   }, [customer?.cust_id]);
   const editable = !readOnly && canOnlineAccess && !!online?.can_change;
@@ -845,17 +890,32 @@ export const OnlineRechargeBox = ({ customer, readOnly = false, canOnlineAccess 
     toast.success(res.data?.message || 'Online recharge turned off.');
     setOnline(res.data.data);
   };
+  // Settings always shows the card: loading, an error, or "Off" for a view-only login
+  const listShown = online && (online.plans.length || editable) && (online.accounts.internet.length || online.accounts.iptv.length || online.accounts.ott.length);
   return (
-    <View style={{ marginTop: 8 }}>
-      <OnlineRechargeList online={online} onlineEditable={editable} isMobile={isMobile} savingOnline={saving}
+    <View style={{ marginTop: asSetting ? 0 : 8 }}>
+      {asSetting && !listShown ? (
+        <View style={[styles.olBox, { marginTop: 0, borderColor: 'rgba(0,0,0,0.08)', padding: 20, flexDirection: 'row', alignItems: 'center', gap: 10 }]}>
+          <View style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: '#04785718', alignItems: 'center', justifyContent: 'center' }}><Feather name="smartphone" size={17} color="#047857" /></View>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 15, fontWeight: '800', color: '#0f172a' }}>Online Recharge</Text>
+            <Text style={{ fontSize: 12, color: failed ? '#b91c1c' : '#64748b' }}>{failed || (online ? 'Now: Off' : 'Loading…')}</Text>
+          </View>
+          {!online && !failed ? <ActivityIndicator size="small" color="#047857" /> : null}
+        </View>
+      ) : null}
+      <OnlineRechargeList asSetting={asSetting} online={online} onlineEditable={editable} isMobile={isMobile} savingOnline={saving}
         onAdd={() => setModal({ editing: null })} onEdit={(pl) => setModal({ editing: pl })} onOff={off} onOffAll={offAll} />
       <OnlineRechargeSetupModal visible={!!modal} editing={modal?.editing || null} onClose={() => setModal(null)}
-        custId={customer?.cust_id} state={online} onSaved={(d) => d && setOnline(d)} />
+        custId={customer?.cust_id} state={online} internetId={internetId} askLogin={canLoginEdit && editable}
+        onSaved={(d) => { if (d) setOnline(d); setSaved((x) => x + 1); }} />
+      {/* the customer's login and password, and what they paid online */}
+      {canLogin && customer?.cust_id ? <CustomerAppLoginPanel asSetting custId={customer.cust_id} internetId={internetId} refresh={saved} canEdit={!readOnly && canLoginEdit} /> : null}
     </View>
   );
 };
 
-export const CustomerAccountsOverview = ({ customer, loading = false, syncing = false, syncState = null, onBack, onOpenDetails, onInternetRecharge, onChangePlan = null, onIptvRecharge, onVerify, onVerifyCustomer, onRefresh, onModifyMobile: onModifyMobileProp, onAddIptv, onComboRecharge: onComboRechargeProp, onComboOttRecharge: onComboOttRechargeProp, onComboTriRecharge: onComboTriRechargeProp, onRecheck, onOttRecharge, onAddOtt: onAddOttProp, onOttDeactivate, onUnlinkIptv, readOnly = false, operatorNames = {}, autoAddIptv = false, onAutoAddDone = null, canRename = true, canMerge = true, canOnlineAccess = true, canLocation = true, canAppLogin = true, canAppLoginEdit = true, bottomSection = null }) => {
+export const CustomerAccountsOverview = ({ customer, loading = false, syncing = false, syncState = null, onBack, onOpenDetails, onInternetRecharge, onChangePlan = null, onIptvRecharge, onVerify, onVerifyCustomer, onRefresh, onModifyMobile: onModifyMobileProp, onAddIptv, onComboRecharge: onComboRechargeProp, onComboOttRecharge: onComboOttRechargeProp, onComboTriRecharge: onComboTriRechargeProp, onRecheck, onOttRecharge, onAddOtt: onAddOttProp, onOttDeactivate, onCancelSubscription = null, onUnlinkIptv, readOnly = false, operatorNames = {}, autoAddIptv = false, onAutoAddDone = null, canRename = true, canMerge = true, canOnlineAccess = true, canLocation = true, canAppLogin = true, canAppLoginEdit = true, bottomSection = null }) => {
   // Admins (super distributor / distributor / sub distributor) only view: no recharge, edits or adds.
   const onModifyMobile = readOnly ? null : onModifyMobileProp;
   const onComboRecharge = readOnly ? null : onComboRechargeProp;
@@ -866,6 +926,7 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
   const [online, setOnline] = useState(null);
   const [onlineModal, setOnlineModal] = useState(null); // null | { editing: plan | null }
   const [savingOnline, setSavingOnline] = useState(null);
+  const [loginRefresh, setLoginRefresh] = useState(0);
   useEffect(() => {
     if (!customer?.cust_id) return;
     let alive = true;
@@ -1128,6 +1189,7 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
   const renderCards = (list) =>
     list.map((acc) => (
       <AccountCard
+        showOperator={severalOperators(customer)}
         onlinePlan={online ? (online.plans.find((pl) => pl[`${acc.kind}_id`] === Number(acc.id)) || null) : undefined}
         key={acc.key}
         account={acc}
@@ -1140,6 +1202,7 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
         onRecheck={onRecheck}
         onOttRecharge={onOttRecharge}
         onOttDeactivate={onOttDeactivate}
+        onCancelSubscription={onCancelSubscription}
         readOnly={readOnly}
         onDetails={(a) => onOpenDetails(a.kind, a.index)}
         onRename={canRename ? (raw) => { setRenameText(raw?.device_name || ''); setRenameFor(raw); } : null}
@@ -1347,7 +1410,8 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
         onClose={() => setOnlineModal(null)}
         custId={customer?.cust_id}
         state={online}
-        onSaved={(d) => d && setOnline(d)}
+        askLogin={canAppLogin && canAppLoginEdit && onlineEditable}
+        onSaved={(d) => { if (d) setOnline(d); setLoginRefresh((x) => x + 1); }}
       />
 
       {/* Same person saved twice (older Add Customer runs) — offer to merge into this record */}
@@ -1424,12 +1488,12 @@ export const CustomerAccountsOverview = ({ customer, loading = false, syncing = 
         </View>
       )}
 
-      {/* Online recharge: one row per account (or combo pair) the customer may recharge online */}
-      <OnlineRechargeList online={online} onlineEditable={onlineEditable} isMobile={isMobile} savingOnline={savingOnline}
-        onAdd={() => setOnlineModal({ editing: null })} onEdit={(pl) => setOnlineModal({ editing: pl })} onOff={turnOffOnline} onOffAll={turnOffAllOnline} />
+      {/* Online recharge and the customer's login are in the internet account's Settings. A customer
+          without internet (IPTV / OTT only) has them here. */}
+      {!internet.length ? <OnlineRechargeList online={online} onlineEditable={onlineEditable} isMobile={isMobile} savingOnline={savingOnline}
+        onAdd={() => setOnlineModal({ editing: null })} onEdit={(pl) => setOnlineModal({ editing: pl })} onOff={turnOffOnline} onOffAll={turnOffAllOnline} /> : null}
 
-      {/* the customer's own app login (customer mode) + what they paid online */}
-      {canAppLogin && customer?.cust_id ? <CustomerAppLoginPanel custId={customer.cust_id} canEdit={!readOnly && canAppLoginEdit} /> : null}
+      {!internet.length && canAppLogin && customer?.cust_id ? <CustomerAppLoginPanel custId={customer.cust_id} refresh={loginRefresh} canEdit={!readOnly && canAppLoginEdit} /> : null}
 
       <ModalShell
         visible={!!renameFor}
@@ -1614,6 +1678,8 @@ const styles = StyleSheet.create({
   stripExp: { fontSize: 11.5, fontWeight: '700' },
   stripRecharge: { flexDirection: 'row', alignItems: 'center', gap: 3, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1 },
   stripRechargeText: { fontSize: 10.5, fontWeight: '800' },
+  opTag: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', maxWidth: '100%', backgroundColor: '#fffbeb', borderWidth: 1, borderColor: '#fde68a', borderRadius: 5, paddingHorizontal: 6, paddingVertical: 1, marginVertical: 2 },
+  opTagText: { fontSize: 11, color: '#92400e', fontWeight: '600', flexShrink: 1 },
   linkedRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3, flexWrap: 'wrap' },
   linkedText: { fontSize: 11.5, color: '#6d28d9', fontWeight: '600' },
   unlinkText: { fontSize: 11.5, fontWeight: '700', color: '#475569', textDecorationLine: 'underline' },
@@ -1653,6 +1719,7 @@ const styles = StyleSheet.create({
   olRowHead: { backgroundColor: '#f8fafc', paddingVertical: 8 },
   olTh: { fontSize: 10.5, fontWeight: '800', color: '#64748b', textTransform: 'uppercase', letterSpacing: 0.4 },
   olAcc: { fontSize: 13, fontWeight: '700', color: '#0f172a' },
+  olProblem: { fontSize: 11.5, fontWeight: '700', color: '#b91c1c', marginTop: 3 },
   olSub: { fontSize: 11, color: '#94a3b8', marginTop: 1 },
   olPkg: { fontSize: 12.5, color: '#334155' },
   olPrice: { fontSize: 13.5, fontWeight: '800', color: '#047857' },
